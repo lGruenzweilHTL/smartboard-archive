@@ -76,10 +76,14 @@ export function parseTwb(bytes: Uint8Array): TwbDocument {
   checkRange(thumbStart, thumbLength, HEADER_SIZE, jsonOffset, "thumbnail");
   const thumbnail = bytes.slice(thumbStart, thumbStart + thumbLength);
 
-  const page = asObject(asArray(index.j, "j")[0], "j[0]");
-  const background = argbToRgba(asNumber(page.b, "j[0].b"));
   // `j` (page settings) and `m` (viewports) are lists; samples so far hold one page.
-  const viewport = asMatrix(asArray(index.m, "m")[0], "m[0]");
+  const pages = asArray(index.j, "j");
+  const viewports = asArray(index.m, "m");
+  if (pages.length > 1) warnings.push(`${pages.length} pages in 'j'; only page 1 is rendered`);
+  if (viewports.length > 1) warnings.push(`${viewports.length} viewports in 'm'; only page 1 is rendered`);
+  const page = asObject(pages[0], "j[0]");
+  const background = argbToRgba(asNumber(page.b, "j[0].b"));
+  const viewport = asMatrix(viewports[0], "m[0]");
 
   const pointsStart = thumbStart + thumbLength;
   const strokes = asArray(index.r, "r").map((raw, n) =>

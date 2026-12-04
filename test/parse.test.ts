@@ -85,3 +85,13 @@ test("uses the last transform when a stroke has several", () => {
   assert.deepEqual(doc.strokes[0]!.points, [[7, 9]]);
   assert.deepEqual(doc.warnings, ["r[0] has 2 transform entries; using the last one"]);
 });
+
+test("warns when the file holds more than one page", () => {
+  const doc = parseTwb(
+    buildTwb([{ points: [[0, 0]] }], {
+      j: [{ b: -1 }, { b: -1 }],
+      m: [[1, 0, 0, 0, 1, 0, 0, 0, 1], [1, 0, 0, 0, 1, 0, 0, 0, 1]],
+    }),
+  );
+  assert.deepEqual(doc.warnings, ["2 pages in 'j'; only page 1 is rendered", "2 viewports in 'm'; only page 1 is rendered"]);
+});
