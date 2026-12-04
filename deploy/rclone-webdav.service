@@ -10,6 +10,12 @@ UMask=0027
 ExecStart=/usr/bin/rclone serve webdav /srv/boards/inbox \
   --addr 0.0.0.0:8080 --htpasswd /etc/board-archive/htpasswd
 Restart=always
+# boards-dav has no home and ProtectHome hides /home, so rclone's default
+# config path is unreadable and it exits. Keep its config and cache here.
+StateDirectory=rclone-webdav
+StateDirectoryMode=0700
+Environment=RCLONE_CONFIG=/var/lib/rclone-webdav/rclone.conf
+Environment=RCLONE_CACHE_DIR=/var/lib/rclone-webdav/cache
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

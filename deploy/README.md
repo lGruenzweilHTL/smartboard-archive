@@ -28,7 +28,7 @@ cp /opt/board-archive/deploy/*.service /opt/board-archive/deploy/*.timer /etc/sy
 cp /opt/board-archive/deploy/Caddyfile /etc/caddy/Caddyfile
 systemctl daemon-reload
 systemctl enable --now rclone-webdav.service board-archive-build.timer
-systemctl reload caddy
+systemctl restart caddy   # not reload: the Caddyfile sets `admin off`, which `caddy reload` needs
 ```
 
 Then add the two sites from `central-Caddyfile.example` to the central Caddy, and allow ports 8080 and 8081 only from 10.0.0.15 in the Proxmox firewall.
