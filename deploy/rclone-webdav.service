@@ -1,0 +1,20 @@
+[Unit]
+Description=Board archive: WebDAV upload endpoint for the boards
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=boards-dav
+Group=boards
+UMask=0027
+ExecStart=/usr/bin/rclone serve webdav /srv/boards/inbox \
+  --addr 0.0.0.0:8080 --htpasswd /etc/board-archive/htpasswd
+Restart=always
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/boards/inbox
+
+[Install]
+WantedBy=multi-user.target

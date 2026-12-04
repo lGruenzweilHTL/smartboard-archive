@@ -1,0 +1,18 @@
+# Example for the central Caddy (CT 912). Replace <domain> and the hash.
+# The site can show student names: never serve it without a login.
+
+boards.<domain> {
+	basic_auth {
+		# caddy hash-password
+		lehrer <bcrypt hash>
+	}
+	reverse_proxy 10.0.0.27:8081
+}
+
+boards-dav.<domain> {
+	# rclone checks each board's own password (htpasswd in the container).
+	request_body {
+		max_size 100MB
+	}
+	reverse_proxy 10.0.0.27:8080
+}

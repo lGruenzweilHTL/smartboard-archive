@@ -1,0 +1,18 @@
+# Container Caddy: plain HTTP, reachable only from the central Caddy (Proxmox firewall).
+{
+	auto_https off
+	admin off
+}
+
+:8081 {
+	root * /srv/boards/site
+	encode zstd gzip
+	file_server
+	# Originals never change and assets carry a content hash in their name.
+	# HTML and SVG can change when the renderer improves; they revalidate via ETag.
+	# The matchers exclude each other, so directive order cannot matter.
+	@immutable path *.twb /assets/*
+	header @immutable Cache-Control "public, max-age=31536000, immutable"
+	@revalidate not path *.twb /assets/*
+	header @revalidate Cache-Control "no-cache"
+}

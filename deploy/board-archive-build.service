@@ -1,0 +1,21 @@
+[Unit]
+Description=Board archive: copy new uploads into store and rebuild the site
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=boards-build
+Group=boards
+UMask=0022
+ExecStart=/usr/bin/node /opt/board-archive/scripts/build-site.ts \
+  --inbox /srv/boards/inbox --store /srv/boards/store --out /srv/boards/site \
+  --hidden /srv/boards/hidden.txt --tz Europe/Vienna
+# Sandboxing: the builder writes only to store and site.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadOnlyPaths=/srv/boards/inbox /opt/board-archive
+ReadWritePaths=/srv/boards/store /srv/boards/site
+TimeoutStartSec=10min
