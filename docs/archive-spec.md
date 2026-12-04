@@ -1,6 +1,6 @@
 # Board archive: specification
 
-Status: draft, not implemented. Date: 2026-12-04.
+Status: v1 prototype implemented (see `deploy/README.md`); open decisions below still apply. Date: 2026-12-04.
 
 ## Goal
 
