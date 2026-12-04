@@ -5,7 +5,10 @@
   "scripts": {
     "test": "node --test 'test/**/*.test.ts'",
     "typecheck": "tsc --noEmit",
-    "twb2svg": "node scripts/twb2svg.ts"
+    "twb2svg": "node scripts/twb2svg.ts",
+    "build-site": "node scripts/build-site.ts",
+    "demo": "mkdir -p out/inbox/demo out/store out/site && cp -p iwbWhiteBoard/twb/*.twb out/inbox/demo/ && node scripts/build-site.ts --inbox out/inbox --store out/store --out out/site --hidden out/hidden.txt",
+    "serve": "node scripts/serve.ts out/site"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
