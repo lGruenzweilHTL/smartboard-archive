@@ -1,27 +1,28 @@
 /** Small SVG for the index page: simplified strokes, rounded coordinates, one path per style. */
 import type { Point, Rgba, TwbDocument } from "../twb/parse.ts";
-import { toSvg } from "../twb/svg.ts";
+import { layoutPages, placePoints, svgHead } from "../twb/svg.ts";
 
 /** Width in CSS pixels the thumbnail is designed for; detail below about half a pixel is dropped. */
 const THUMB_WIDTH = 400;
 
 export function toThumbSvg(doc: TwbDocument): string {
-  // Reuse the full renderer's <svg> and background <rect> so the bounds always match.
-  const full = toSvg(doc);
-  const head = full.slice(0, full.indexOf("<g "));
-  const boardWidth = Number(/viewBox="\S+ \S+ (\S+)/.exec(head)?.[1] ?? 1);
+  // The full renderer's layout, so the bounds and page positions always match.
+  const layout = layoutPages(doc);
+  const boardWidth = layout.viewBox[2];
 
   const tolerance = Math.max(boardWidth, 1) / THUMB_WIDTH / 2;
   const styles = new Map<string, string[]>();
-  for (const stroke of doc.strokes) {
-    if (stroke.deleted || stroke.points.length === 0) continue;
-    const key = styleOf(stroke.color, stroke.width);
-    const list = styles.get(key) ?? [];
-    list.push(pathData(simplify(stroke.points, tolerance)));
-    styles.set(key, list);
+  for (const page of layout.pages) {
+    for (const stroke of page.strokes) {
+      if (stroke.points.length === 0) continue;
+      const key = styleOf(stroke.color, stroke.width);
+      const list = styles.get(key) ?? [];
+      list.push(pathData(simplify(placePoints(stroke.points, page.offset), tolerance)));
+      styles.set(key, list);
+    }
   }
   const paths = [...styles].map(([style, d]) => `<path d="${d.join("")}" ${style}/>`);
-  return `${head}<g fill="none" stroke-linecap="round" stroke-linejoin="round">${paths.join("")}</g></svg>`;
+  return `${svgHead(layout)}<g fill="none" stroke-linecap="round" stroke-linejoin="round">${paths.join("")}</g></svg>`;
 }
 
 /** Ramer–Douglas–Peucker: keeps the points that deviate more than `tolerance` from the simplified line. */

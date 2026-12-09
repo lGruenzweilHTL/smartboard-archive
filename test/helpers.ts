@@ -5,8 +5,11 @@ export const SAMPLE_PATH = new URL(
   import.meta.url,
 );
 
-export function readSample(): Uint8Array {
-  return new Uint8Array(readFileSync(SAMPLE_PATH));
+/** Two pages: four strokes on page 1, one on page 2. */
+export const MULTIPAGE_PATH = new URL("../iwbWhiteBoard/twb/multipage.twb", import.meta.url);
+
+export function readSample(path: URL = SAMPLE_PATH): Uint8Array {
+  return new Uint8Array(readFileSync(path));
 }
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -18,6 +21,8 @@ export interface SyntheticStroke {
   createdAtMs?: number;
   matrix?: number[];
   deleted?: boolean;
+  /** Page index, written as the stroke's `i`. */
+  page?: number;
   /** Overrides `matrix`/`deleted` with the raw `s` list, to test several transform entries. */
   transforms?: Array<{ d: boolean; m: number[] }>;
   /** Overrides the byte length written to the index, to test corrupt references. */
@@ -45,7 +50,7 @@ export function buildTwb(
       l: s.declaredLength ?? s.points.length * 4,
       c: s.color ?? -16777216,
       k: s.width ?? 5,
-      i: 0,
+      i: s.page ?? 0,
       level: ((1n << 60n) | BigInt(s.createdAtMs ?? 0)).toString(),
       s: s.transforms ?? [{ d: s.deleted ?? false, m: s.matrix ?? [1, 0, 0, 0, 1, 0, 0, 0, 1] }],
     };

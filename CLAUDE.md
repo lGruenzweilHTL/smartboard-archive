@@ -3,7 +3,7 @@
 Board archive: a teacher taps Save on a TPV/Philips smartboard ("iwbWhiteBoard" app), FolderSync uploads the `.twb` file over WebDAV, and a once-a-minute build turns it into a static, zoomable website.
 
 Status: parser, renderer, archive builder (`src/archive/`), site (`src/site/`) and deploy files (`deploy/`) are implemented and tested.
-Still waiting on samples: multi-page boards (parser warns, renders page 1), eraser, images/text (sections `i`, `p`, `s`: warned, not rendered), version rule.
+Still waiting on samples: eraser, images/text (sections `i`, `p`, `s`: warned, not rendered), version rule.
 
 ## Docs (read first)
 

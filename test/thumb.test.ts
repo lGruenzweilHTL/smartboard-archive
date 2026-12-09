@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseTwb } from "../src/twb/parse.ts";
 import { toSvg } from "../src/twb/svg.ts";
 import { simplify, toThumbSvg } from "../src/site/thumb.ts";
-import { buildTwb, readSample } from "./helpers.ts";
+import { buildTwb, MULTIPAGE_PATH, readSample } from "./helpers.ts";
 
 const viewBoxOf = (svg: string) => /viewBox="([^"]+)"/.exec(svg)?.[1];
 
@@ -15,6 +15,13 @@ test("sample thumbnail stays under 100 KB", () => {
 test("thumbnail keeps the board's bounds", () => {
   const doc = parseTwb(readSample());
   assert.equal(viewBoxOf(toThumbSvg(doc)), viewBoxOf(toSvg(doc)));
+});
+
+test("multi-page thumbnail keeps the stacked bounds and both backgrounds", () => {
+  const doc = parseTwb(readSample(MULTIPAGE_PATH));
+  const svg = toThumbSvg(doc);
+  assert.equal(viewBoxOf(svg), viewBoxOf(toSvg(doc)));
+  assert.equal(svg.match(/<rect /g)?.length, 2);
 });
 
 test("thumbnail keeps background, colours and widths, without replay times", () => {

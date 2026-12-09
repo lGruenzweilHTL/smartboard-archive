@@ -1,7 +1,7 @@
 /** Turns per-board metadata into what the site shows: version groups, hidden boards, neighbours. */
 
 /** Bump when the generated files of a board change; every board is re-rendered on the next run. */
-export const RENDERER_VERSION = 1;
+export const RENDERER_VERSION = 2;
 
 /** Contents of `site/b/<board>/<id>/meta.json`. */
 export interface BoardMeta {

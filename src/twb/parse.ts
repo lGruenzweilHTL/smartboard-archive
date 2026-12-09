@@ -29,16 +29,29 @@ export interface TwbStroke {
   createdAt: Date;
   /** Probably set by the eraser; not yet seen in a real file. */
   deleted: boolean;
+  /** Index into `TwbDocument.pages`, from the stroke's `i`. */
+  page: number;
   points: Point[];
 }
 
-export interface TwbDocument {
+export interface TwbPage {
   background: Rgba;
-  /** Viewport matrix when the file was saved. */
+  /** Viewport matrix of this page when the file was saved. */
   viewport: Matrix;
-  /** PNG of the last viewport. */
+  /** PNG of this page's last viewport; empty if the file has none for it. */
   thumbnail: Uint8Array;
-  /** Strokes in drawing order. */
+}
+
+export interface TwbDocument {
+  /** Page 1's background. */
+  background: Rgba;
+  /** Page 1's viewport matrix when the file was saved. */
+  viewport: Matrix;
+  /** PNG of page 1's last viewport. */
+  thumbnail: Uint8Array;
+  /** All pages in order, page 1 first. Each page has its own coordinate space. */
+  pages: TwbPage[];
+  /** Strokes of all pages in drawing order. */
   strokes: TwbStroke[];
   /** Content the parser found but cannot render yet. Empty means the render is complete. */
   warnings: string[];
@@ -46,10 +59,16 @@ export interface TwbDocument {
 
 const HEADER_SIZE = 12;
 const POINT_SIZE = 4;
+/**
+ * Point coordinates are uint16 tenths of a pixel; x reaches 38400 on a 3840 px panel, so they are not int16.
+ * A point just past the left or top edge wraps around (65535 is -0.1 px): treat the top quarter as negative.
+ */
+const NEGATIVE_FROM = 0xc000;
 /** Tag in the top 4 bits of a stroke's `level`; the low 60 bits are a Unix time in ms. */
 const LEVEL_TIME_MASK = (1n << 60n) - 1n;
 /** Index sections that are always empty in known samples. Probably images, shapes and text. */
 const UNSUPPORTED_SECTIONS = ["i", "p", "s"] as const;
+const IDENTITY: Matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
 export function parseTwb(bytes: Uint8Array): TwbDocument {
   if (bytes.length < HEADER_SIZE) {
@@ -70,24 +89,34 @@ export function parseTwb(bytes: Uint8Array): TwbDocument {
   const index = readIndex(bytes.subarray(jsonOffset));
   const warnings: string[] = [];
 
-  const thumbnailRef = asObject(asArray(index.t, "t")[0], "t[0]");
-  const thumbStart = asNumber(thumbnailRef.n, "t[0].n");
-  const thumbLength = asNumber(thumbnailRef.e, "t[0].e");
-  checkRange(thumbStart, thumbLength, HEADER_SIZE, jsonOffset, "thumbnail");
-  const thumbnail = bytes.slice(thumbStart, thumbStart + thumbLength);
+  // One thumbnail per page, stored back to back before the point blob.
+  const thumbnailRefs = asArray(index.t, "t");
+  if (thumbnailRefs.length === 0) throw new TwbFormatError("t is empty");
+  let pointsStart = HEADER_SIZE;
+  const thumbnails = thumbnailRefs.map((raw, n) => {
+    const ref = asObject(raw, `t[${n}]`);
+    const start = asNumber(ref.n, `t[${n}].n`);
+    const length = asNumber(ref.e, `t[${n}].e`);
+    checkRange(start, length, HEADER_SIZE, jsonOffset, `t[${n}] thumbnail`);
+    pointsStart = Math.max(pointsStart, start + length);
+    return bytes.slice(start, start + length);
+  });
 
-  // `j` (page settings) and `m` (viewports) are lists; samples so far hold one page.
-  const pages = asArray(index.j, "j");
+  // `j` (page settings) and `m` (viewports) hold one entry per page.
+  const pageSettings = asArray(index.j, "j");
   const viewports = asArray(index.m, "m");
-  if (pages.length > 1) warnings.push(`${pages.length} pages in 'j'; only page 1 is rendered`);
-  if (viewports.length > 1) warnings.push(`${viewports.length} viewports in 'm'; only page 1 is rendered`);
-  const page = asObject(pages[0], "j[0]");
-  const background = argbToRgba(asNumber(page.b, "j[0].b"));
-  const viewport = asMatrix(viewports[0], "m[0]");
+  if (pageSettings.length === 0) throw new TwbFormatError("j is empty");
+  if (viewports.length !== pageSettings.length) {
+    warnings.push(`${pageSettings.length} pages in 'j' but ${viewports.length} viewport(s) in 'm'`);
+  }
+  const pages: TwbPage[] = pageSettings.map((raw, n) => ({
+    background: argbToRgba(asNumber(asObject(raw, `j[${n}]`).b, `j[${n}].b`)),
+    viewport: n < viewports.length ? asMatrix(viewports[n], `m[${n}]`) : IDENTITY,
+    thumbnail: thumbnails[n] ?? new Uint8Array(0),
+  }));
 
-  const pointsStart = thumbStart + thumbLength;
   const strokes = asArray(index.r, "r").map((raw, n) =>
-    readStroke(view, asObject(raw, `r[${n}]`), n, pointsStart, jsonOffset, warnings),
+    readStroke(view, asObject(raw, `r[${n}]`), n, pointsStart, jsonOffset, pages.length, warnings),
   );
 
   for (const key of UNSUPPORTED_SECTIONS) {
@@ -99,7 +128,15 @@ export function parseTwb(bytes: Uint8Array): TwbDocument {
     }
   }
 
-  return { background, viewport, thumbnail, strokes, warnings };
+  const first = pages[0]!;
+  return {
+    background: first.background,
+    viewport: first.viewport,
+    thumbnail: first.thumbnail,
+    pages,
+    strokes,
+    warnings,
+  };
 }
 
 function readStroke(
@@ -108,6 +145,7 @@ function readStroke(
   n: number,
   pointsStart: number,
   pointsEnd: number,
+  pageCount: number,
   warnings: string[],
 ): TwbStroke {
   const where = `r[${n}]`;
@@ -130,9 +168,14 @@ function readStroke(
 
   const points: Point[] = [];
   for (let p = offset; p < offset + length; p += POINT_SIZE) {
-    const x = view.getUint16(p) / 10;
-    const y = view.getUint16(p + 2) / 10;
+    const x = coordinate(view.getUint16(p));
+    const y = coordinate(view.getUint16(p + 2));
     points.push([m[0]! * x + m[1]! * y + m[2]!, m[3]! * x + m[4]! * y + m[5]!]);
+  }
+
+  const page = asNumber(raw.i, `${where}.i`);
+  if (!Number.isInteger(page) || page < 0 || page >= pageCount) {
+    throw new TwbFormatError(`${where}.i is ${page}, but the file has ${pageCount} page(s)`);
   }
 
   const level = raw.level;
@@ -145,8 +188,13 @@ function readStroke(
     width: asNumber(raw.k, `${where}.k`),
     createdAt: new Date(Number(BigInt(level) & LEVEL_TIME_MASK)),
     deleted: transform.d === true,
+    page,
     points,
   };
+}
+
+function coordinate(raw: number): number {
+  return (raw >= NEGATIVE_FROM ? raw - 0x10000 : raw) / 10;
 }
 
 function readIndex(jsonBytes: Uint8Array): Record<string, unknown> {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseTwb, TwbFormatError } from "../src/twb/parse.ts";
-import { buildTwb, readSample } from "./helpers.ts";
+import { buildTwb, MULTIPAGE_PATH, readSample } from "./helpers.ts";
 
 test("sample: reads all strokes and points", () => {
   const doc = parseTwb(readSample());
@@ -36,6 +36,11 @@ test("applies the stroke matrix to get world coordinates", () => {
   ]);
   // x = 2 * 10.0 + 10, y = 3 * 20.0 - 5
   assert.deepEqual(parseTwb(bytes).strokes[0]!.points, [[30, 55]]);
+});
+
+test("reads points just past the left or top screen edge as negative", () => {
+  const bytes = buildTwb([{ points: [[65535, 65534], [38400, 21600]] }]);
+  assert.deepEqual(parseTwb(bytes).strokes[0]!.points, [[-0.1, -0.2], [3840, 2160]]);
 });
 
 test("decodes ARGB colour with alpha", () => {
@@ -86,12 +91,45 @@ test("uses the last transform when a stroke has several", () => {
   assert.deepEqual(doc.warnings, ["r[0] has 2 transform entries; using the last one"]);
 });
 
-test("warns when the file holds more than one page", () => {
-  const doc = parseTwb(
-    buildTwb([{ points: [[0, 0]] }], {
-      j: [{ b: -1 }, { b: -1 }],
-      m: [[1, 0, 0, 0, 1, 0, 0, 0, 1], [1, 0, 0, 0, 1, 0, 0, 0, 1]],
-    }),
-  );
-  assert.deepEqual(doc.warnings, ["2 pages in 'j'; only page 1 is rendered", "2 viewports in 'm'; only page 1 is rendered"]);
+const TWO_PAGES = {
+  j: [{ b: -11309703 }, { b: -1 }],
+  m: [[1, 0, 0, 0, 1, 0, 0, 0, 1], [1, 0, 5, 0, 1, 6, 0, 0, 1]],
+};
+
+test("reads every page's background and viewport, without warnings", () => {
+  const doc = parseTwb(buildTwb([{ points: [[0, 0]] }], TWO_PAGES));
+  assert.equal(doc.pages.length, 2);
+  assert.deepEqual(doc.pages[1]!.background, { r: 255, g: 255, b: 255, a: 255 });
+  assert.deepEqual(doc.pages[1]!.viewport, [1, 0, 5, 0, 1, 6, 0, 0, 1]);
+  assert.deepEqual(doc.warnings, []);
+});
+
+test("page 1 stays the document's background, viewport and thumbnail", () => {
+  const doc = parseTwb(buildTwb([{ points: [[0, 0]] }], TWO_PAGES));
+  assert.deepEqual(doc.background, doc.pages[0]!.background);
+  assert.deepEqual(doc.viewport, doc.pages[0]!.viewport);
+  assert.deepEqual(doc.thumbnail, doc.pages[0]!.thumbnail);
+});
+
+test("assigns each stroke to the page in its 'i'", () => {
+  const doc = parseTwb(buildTwb([{ points: [[0, 0]] }, { points: [[0, 0]], page: 1 }], TWO_PAGES));
+  assert.deepEqual(doc.strokes.map((s) => s.page), [0, 1]);
+});
+
+test("rejects a stroke on a page that does not exist", () => {
+  const bytes = buildTwb([{ points: [[0, 0]], page: 2 }], TWO_PAGES);
+  assert.throws(() => parseTwb(bytes), /r\[0\]\.i is 2, but the file has 2 page\(s\)/);
+});
+
+test("warns when pages and viewports do not match", () => {
+  const doc = parseTwb(buildTwb([{ points: [[0, 0]] }], { j: TWO_PAGES.j }));
+  assert.deepEqual(doc.warnings, ["2 pages in 'j' but 1 viewport(s) in 'm'"]);
+});
+
+test("multi-page sample: two pages, strokes split 4 + 1, one thumbnail each", () => {
+  const doc = parseTwb(readSample(MULTIPAGE_PATH));
+  assert.equal(doc.pages.length, 2);
+  assert.deepEqual(doc.strokes.map((s) => s.page), [0, 0, 0, 0, 1]);
+  for (const page of doc.pages) assert.deepEqual([...page.thumbnail.subarray(1, 4)], [0x50, 0x4e, 0x47]);
+  assert.deepEqual(doc.warnings, []);
 });

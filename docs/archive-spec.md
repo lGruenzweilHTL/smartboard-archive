@@ -163,7 +163,7 @@ Each run does the following, in order. It is safe to run any number of times.
    A file in `store` is never modified again.
    If `store` already has the same name with different content, keep both and suffix the new copy with its hash prefix.
 4. **Render each board** whose output is missing or was made by an older renderer version, into `site/b/<board>/<id>/`:
-   - `board.svg`: `toSvg(doc)`.
+   - `board.svg`: `toSvg(doc)`. Pages with strokes are stacked top to bottom, each on its own background, 80 px apart.
    - `thumb.svg`: the same board with simplified strokes, small enough for the index page. Target under 100 KB; measure on the samples.
    - `board.twb`: hard link to the `store` copy, for download.
    - `meta.json`: see below.
@@ -249,13 +249,11 @@ Errors:
 
 Collect `.twb` samples from the board into `iwbWhiteBoard/twb/`:
 
-1. A board with **several pages**. The parser reads only `j[0]` and `m[0]`, so this is the biggest risk.
+1. ~~A board with **several pages**.~~ Done: `iwbWhiteBoard/twb/multipage.twb` (2 pages). Format in `docs/twb-format.md`.
 2. A board that uses the **eraser**.
 3. A board with the **highlighter** and a semi-transparent colour.
 4. A board with an inserted **picture**, **text**, mind map or table (sections `i`, `p`, `s`).
 5. The **same board saved twice**, with strokes added between the saves, to confirm the version rule.
-
-Until multi-page support exists, the parser must warn when `j` or `m` has more than one entry. Today it silently renders page 1 only.
 
 ## Not in v1
 
