@@ -135,7 +135,7 @@ Port 8081 is reachable only from the central Caddy (Proxmox firewall), so the lo
 - `/whoami` answers the login name. The app uses it only to pick the start page: a class account, whose request for the class list is refused, goes straight to its class; the teacher gets the class picker. Access is always decided by Caddy.
 - **Adding a class:** a folder name on the board, its WebDAV account, one line in `site-users.caddy`, `systemctl restart caddy`. The Caddyfile does not change.
 
-Checked against Caddy 2.11.2 in Docker: no login 401; teacher 200 everywhere; a class account 200 on its own pages and data, 403 on other classes, the class list and the status files; `..`, `%2e%2e`, `//` and `%2f` paths 400.
+Checked against Caddy 2.6.2 (Debian 13) and 2.11.2 in Docker: no login 401; teacher 200 everywhere; a class account 200 on its own pages and data, 403 on other classes, the class list and the status files; `..`, `%2e%2e`, `//` and `%2f` paths 400.
 
 ## Build pipeline: `build-site`
 

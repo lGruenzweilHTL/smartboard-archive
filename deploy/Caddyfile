@@ -21,7 +21,8 @@
 		# The site can show student names: every request needs a login.
 		# One line per account: `<name> <bcrypt hash>`. `lehrer` sees every class; any other name is a class
 		# account (its name is the class folder, e.g. 4bhif) and sees only its own class.
-		basic_auth {
+		# Spelled `basicauth` (Caddy < 2.8, Debian 13 ships 2.6); newer Caddy accepts it with a deprecation warning.
+		basicauth {
 			import /etc/board-archive/site-users.caddy
 		}
 
