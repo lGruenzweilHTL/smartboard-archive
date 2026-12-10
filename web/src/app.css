@@ -1,0 +1,133 @@
+:root {
+  --bg: #f4f2ee;
+  --surface: #ffffff;
+  --ink: #1f2a30;
+  --muted: #66727a;
+  --line: #e2ded6;
+  --accent: #2f6f73;
+  --accent-strong: #245659;
+  --warm: #c98a2b;
+  --hover: #eceae4;
+  --track: #e6e2da;
+  --warn-bg: #fbefd5;
+  --warn-ink: #6b4a0f;
+  --danger: #a3372b;
+  --touch: 3rem;
+  --shadow: 0 1px 2px rgb(30 40 45 / 0.12), 0 2px 8px rgb(30 40 45 / 0.08);
+  --shadow-lg: 0 8px 30px rgb(30 40 45 / 0.18);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  font-size: 17px;
+  line-height: 1.4;
+  color: var(--ink);
+  color-scheme: light;
+}
+
+@media (min-width: 2400px) {
+  :root {
+    font-size: 24px;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+}
+
+a {
+  color: var(--accent);
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 60%, white);
+  outline-offset: 2px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: 0.8rem;
+  background: none;
+  color: var(--ink);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--hover);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: var(--touch);
+  padding: 0 1.4rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.8rem;
+  background: var(--accent);
+  color: white;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn:hover {
+  background: var(--accent-strong);
+}
+
+.btn.ghost {
+  background: none;
+  color: var(--accent);
+}
+
+.btn.ghost:hover {
+  background: var(--hover);
+}
+
+.err {
+  color: var(--danger);
+  margin: 0;
+}
+
+.spinner {
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 4px solid var(--track);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 3s;
+  }
+}

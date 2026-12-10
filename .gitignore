@@ -1,2 +1,5 @@
 /node_modules/
 /out/
+/web/node_modules/
+/web/dist/
+/web/fixtures/data/
