@@ -4,7 +4,8 @@ Design and reasons: `docs/archive-spec.md`. Container creation itself is managed
 Run as root in the container.
 
 ```sh
-# Packages: Node 24 LTS+ (e.g. from NodeSource), rclone, caddy, apache2-utils (for htpasswd)
+# Packages: Node 24 LTS+ (e.g. from NodeSource), rclone, caddy, apache2-utils (for htpasswd), git
+# Node 22 is enough for building the web app (it only needs Node for Vite).
 apt install rclone caddy apache2-utils git
 
 # Users and folders
@@ -15,12 +16,19 @@ install -d -o boards-dav   -g boards -m 2750 /srv/boards/inbox
 install -d -o boards-build -g boards -m 0755 /srv/boards/store /srv/boards/site
 install    -o boards-build -g boards -m 0644 /dev/null /srv/boards/hidden.txt
 
-# Code (no npm install needed at runtime: no dependencies)
+# Code. The builder has no dependencies; the web app needs a build (below).
 git clone <repo> /opt/board-archive
 
-# One WebDAV user per board
+# Web app: built once per deploy into /opt/board-archive/web/dist (the build service copies it into the site)
+cd /opt/board-archive/web && npm ci && npm run build && cd -
+
+# Settings (optional): every BOARD_* variable has a default, see the file
 install -d -m 0750 -g boards /etc/board-archive
-htpasswd -B -c /etc/board-archive/htpasswd r204   # -c only for the first board
+install -m 0640 -g boards /opt/board-archive/deploy/build.env.example /etc/board-archive/build.env
+#   edit /etc/board-archive/build.env, uncomment what should differ from the default
+
+# One WebDAV user per class (the user name is the folder name: lowercase letters, digits, dashes)
+htpasswd -B -c /etc/board-archive/htpasswd 4bhif   # -c only for the first class
 chgrp boards /etc/board-archive/htpasswd && chmod 0640 /etc/board-archive/htpasswd
 
 # Services
@@ -31,18 +39,41 @@ systemctl enable --now rclone-webdav.service board-archive-build.timer
 systemctl restart caddy   # not reload: the Caddyfile sets `admin off`, which `caddy reload` needs
 ```
 
-Then add the two sites from `central-Caddyfile.example` to the central Caddy, and allow ports 8080 and 8081 only from 10.0.0.15 in the Proxmox firewall.
+Then add the two sites from `central-Caddyfile.example` to the central Caddy (one account and one block per class; check the `vars` matcher, it is unverified), and allow ports 8080 and 8081 only from 10.0.0.15 in the Proxmox firewall.
+
+## Upgrade
+
+```sh
+git -C /opt/board-archive pull
+cd /opt/board-archive/web && npm ci && npm run build && cd -   # when web/ changed
+cp /opt/board-archive/deploy/*.service /opt/board-archive/deploy/*.timer /etc/systemd/system/ && systemctl daemon-reload
+cp /opt/board-archive/deploy/Caddyfile /etc/caddy/Caddyfile && systemctl restart caddy
+```
+
+The next timer run copies the new web app into the site (only changed files; old hashed assets are removed) and, if the release changed the generated data (`RENDERER_VERSION` in `src/archive/version.ts`), rebuilds every class. Nothing else to do.
+New settings in `deploy/build.env.example` are optional; compare it with `/etc/board-archive/build.env`.
+
+## Settings
+
+`/etc/board-archive/build.env` is loaded by the build service on every run (`EnvironmentFile=`). Lesson grouping, the time zone and chapter gaps are in there; see the file for each variable.
+Do not pass settings as flags in the unit: a flag overrides the file.
+An invalid value stops the run before anything is written; `journalctl -u board-archive-build` names the variable and the value.
+Changing a value rebuilds every class on the next run (except `BOARD_SETTLE_SEC` and `BOARD_PARSE_GIVEUP_MIN`, which only steer ingest). No manual step.
 
 ## Checks
 
 ```sh
 systemctl list-timers board-archive-build.timer
 journalctl -u board-archive-build -n 50 --no-pager   # quiet unless something changed
-curl -s http://127.0.0.1:8081/_status.json
+curl -s http://127.0.0.1:8081/_status.json           # effective settings, warnings, broken files
+curl -s http://127.0.0.1:8081/data/classes.json
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/c/4bhif/   # 200: the app (fallback)
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/data/nope  # 404, not the app
 ```
 
 ## Operations
 
-- **Hide a board:** add `r204/2026-12-04_104407` (one save), a bare ID, or `r204` (the whole board) to `/srv/boards/hidden.txt`. The next run deletes its pages; `store` keeps the original.
-- **Rebuild the site:** `rm -rf /srv/boards/site/*`; the next run renders everything from `store`.
-- **Update the code:** `git -C /opt/board-archive pull`. A change to the renderer's output must bump `RENDERER_VERSION` in `src/archive/catalog.ts`, which re-renders every board.
+- **Hide something:** add a line to `/srv/boards/hidden.txt`: `4bhif` (a class), `4bhif/2026-12-04_1020` (a lesson), or `4bhif/save:<file name without .twb>` (a save, excluded before lessons are built). The next run applies it; `store` keeps the original. A hidden lesson is left out of the feed and loses its picture; its strokes stay in the board's data files, hide the save to remove them.
+- **Rebuild the site:** `rm -rf /srv/boards/site/*`; the next run rebuilds the data from `store` and copies the web app again.
+- **Update the code:** see Upgrade. A change to the generated data must bump `RENDERER_VERSION` in `src/archive/version.ts`, which rebuilds every class.
+- **Received time:** `store/<class>/<name>.meta.json` holds the upload's modification time as received (written once). It dates saves with a typed name.

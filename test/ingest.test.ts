@@ -36,7 +36,7 @@ test("copies a new upload into store", async () => {
   const result = await run();
   assert.deepEqual(result.stored, [`r204/${NAME}`]);
   assert.deepEqual(await readFile(join(store, "r204", NAME)), Buffer.from(board()));
-  assert.deepEqual(await readdir(join(store, "r204")), [NAME], "no temporary files left");
+  assert.deepEqual(await readdir(join(store, "r204")), [NAME.replace(".twb", ".meta.json"), NAME], "only the save and its meta, no temporary files");
 });
 
 test("an identical re-upload is not stored again", async () => {
@@ -57,7 +57,7 @@ test("same name with different content keeps both, the new one with a hash suffi
   const result = await run();
   assert.equal(result.stored.length, 1);
   assert.match(result.stored[0]!, /^r204\/TpvBoard_2026_12_04_10_44_07_[0-9a-f]{8}\.twb$/);
-  assert.equal((await readdir(join(store, "r204"))).length, 2);
+  assert.equal((await readdir(join(store, "r204"))).filter((f) => f.endsWith(".twb")).length, 2);
   assert.deepEqual(await readFile(join(store, "r204", NAME)), Buffer.from(board(1)), "original untouched");
   assert.deepEqual((await run()).stored, [], "suffixed copy is recognised next run");
 });
@@ -105,4 +105,33 @@ test("fails loudly when store is missing", async () => {
   await upload(inbox, `r204/${NAME}`, board());
   await import("node:fs/promises").then((fs) => fs.rm(store, { recursive: true }));
   await assert.rejects(run(), /ENOENT/);
+});
+
+test("writes <stem>.meta.json once, with the mtime as received", async () => {
+  const { inbox, store, run } = await setup();
+  const received = Date.UTC(2026, 11, 4, 9, 30, 0);
+  await upload(inbox, "r204/Vektoren.twb", board(1), NOW - received);
+  await run();
+  const metaPath = join(store, "r204", "Vektoren.meta.json");
+  assert.deepEqual(JSON.parse(await readFile(metaPath, "utf8")), { mtimeMs: received });
+  // same name, new content, later mtime: its own meta; the first one is never rewritten
+  await upload(inbox, "r204/Vektoren.twb", board(2), 30_000);
+  const second = await run();
+  assert.equal(second.stored.length, 1);
+  assert.deepEqual(JSON.parse(await readFile(metaPath, "utf8")), { mtimeMs: received });
+  const copy = second.stored[0]!.replace(/^r204\//, "").replace(/\.twb$/, ".meta.json");
+  assert.deepEqual(JSON.parse(await readFile(join(store, "r204", copy), "utf8")), { mtimeMs: NOW - 30_000 });
+});
+
+test("settle time and parse give-up come from the settings", async () => {
+  const { inbox, store } = await setup();
+  const log = memoryLog();
+  await upload(inbox, "r204/Neu.twb", board(1), 30_000);
+  await upload(inbox, "r204/Kaputt.twb", new Uint8Array([1, 2, 3]), 4 * 60_000);
+  const settings = { settleSec: 60, parseGiveupMin: 3 };
+  const first = await ingest({ inbox, store, now: NOW, log, settings });
+  assert.deepEqual(first.pending, ["r204/Neu.twb"]);
+  assert.equal(first.failed.length, 1);
+  const second = await ingest({ inbox, store, now: NOW, log, settings: { ...settings, settleSec: 10 } });
+  assert.deepEqual(second.stored, ["r204/Neu.twb"]);
 });

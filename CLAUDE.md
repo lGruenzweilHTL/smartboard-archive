@@ -2,7 +2,7 @@
 
 Board archive: a teacher taps Save on a TPV/Philips smartboard ("iwbWhiteBoard" app), FolderSync uploads the `.twb` file over WebDAV, and a once-a-minute build turns it into a static, zoomable website.
 
-Status: parser, renderer, archive builder (`src/archive/`), site (`src/site/`) and deploy files (`deploy/`) are implemented and tested.
+Status: parser, renderer, model (`src/model/`), v2 build pipeline (`src/archive/`) and deploy files (`deploy/`) are implemented and tested; the Svelte app is in `web/`.
 Still waiting on samples: eraser, images/text (sections `i`, `p`, `s`: warned, not rendered), version rule.
 
 ## Docs (read first)
@@ -23,9 +23,9 @@ Still waiting on samples: eraser, images/text (sections `i`, `p`, `s`: warned, n
 - Test: `npm test`
 - Typecheck: `npm run typecheck`
 - Render one file: `npm run twb2svg -- <file.twb>` (see `scripts/twb2svg.ts` for arguments)
-- Build: `npm run build-site -- --store <dir> --out <dir> [--inbox <dir>] [--hidden <file>] [--tz Europe/Vienna]`
-- Local demo: `npm run demo` (builds the samples into `out/`), then `npm run serve` (port 8090)
-- Changing generated output: bump `RENDERER_VERSION` in `src/archive/catalog.ts`.
+- Build: `npm run build-site -- --store <dir> --out <dir> [--inbox <dir>] [--hidden <file>] [--app <web/dist>]`. Settings come from `BOARD_*` variables; flags of the same meaning (`--tz`, `--continue-share`, `--lesson-gap-min`, ...) override them. Output goes to `<out>/data/`.
+- Local demo: `npm run demo` (builds the samples as class `demo` into `out/`, with `web/dist` if built), then `npm run serve` (port 8090)
+- Changing generated output: bump `RENDERER_VERSION` in `src/archive/version.ts`.
 
 ## Rules from the spec
 

@@ -7,9 +7,12 @@ Type=oneshot
 User=boards-build
 Group=boards
 UMask=0022
+# BOARD_* settings (time zone, lesson thresholds, ...); optional, see deploy/build.env.example.
+# A flag on the command line would override the file, so none of the settings are passed as flags here.
+EnvironmentFile=-/etc/board-archive/build.env
 ExecStart=/usr/bin/node /opt/board-archive/scripts/build-site.ts \
   --inbox /srv/boards/inbox --store /srv/boards/store --out /srv/boards/site \
-  --hidden /srv/boards/hidden.txt --tz Europe/Vienna
+  --hidden /srv/boards/hidden.txt --app /opt/board-archive/web/dist
 # Sandboxing: the builder writes only to store and site.
 NoNewPrivileges=yes
 ProtectSystem=strict

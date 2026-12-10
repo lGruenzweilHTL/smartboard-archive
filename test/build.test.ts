@@ -1,241 +1,325 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildSite, BuildSetupError } from "../src/archive/build.ts";
-import { memoryLog } from "../src/archive/log.ts";
-import { buildTwb, SAMPLE_PATH } from "./helpers.ts";
+import { BuildSetupError } from "../src/archive/build.ts";
+import type { Settings } from "../src/model/settings.ts";
+import type { BoardData, ClassEntry, LessonEntry } from "../src/model/data.ts";
+import { buildTwb } from "./helpers.ts";
+import { NOW, RECEIVED, setup, snapshot, upload, uploadSamples } from "./archive-helpers.ts";
 
-const NOW = Date.UTC(2026, 11, 4, 12, 0, 0);
-const SAMPLE = "TpvBoard_2026_12_04_10_44_07.twb";
-const ID = "2026-12-04_104407";
-
-async function setup() {
-  const root = await mkdtemp(join(tmpdir(), "build-"));
-  const dirs = { inbox: join(root, "inbox"), store: join(root, "store"), out: join(root, "site"), hidden: join(root, "hidden.txt") };
-  await mkdir(join(dirs.inbox, "r204"), { recursive: true });
-  await mkdir(dirs.store);
-  await mkdir(dirs.out);
-  const log = memoryLog();
-  const run = (now = NOW) => buildSite({ ...dirs, tz: "Europe/Vienna", now, log });
-  return { ...dirs, log, run };
-}
-
-async function upload(inbox: string, rel: string, bytes: Uint8Array) {
-  const path = join(inbox, rel);
-  await writeFile(path, bytes);
-  const t = new Date(NOW - 60_000);
-  await utimes(path, t, t);
-}
-
-async function uploadSample(inbox: string, board = "r204") {
-  await mkdir(join(inbox, board), { recursive: true });
-  await upload(inbox, `${board}/${SAMPLE}`, new Uint8Array(await readFile(SAMPLE_PATH)));
-}
+const readJson = async <T>(path: string) => JSON.parse(await readFile(path, "utf8")) as T;
+const boardsOf = async (out: string, cls = "demo") => {
+  const dir = join(out, "data", cls, "boards");
+  const result: Array<{ id: string; dir: string; data: BoardData }> = [];
+  for (const id of (await readdir(dir)).sort()) result.push({ id, dir: join(dir, id), data: await readJson<BoardData>(join(dir, id, "board.json")) });
+  return result;
+};
 
 const STROKE_TIME = Date.UTC(2026, 11, 4, 8, 0, 0);
-const strokes = (n: number) =>
-  Array.from({ length: n }, (_, i) => ({ points: [[i * 10, i * 10]] as Array<[number, number]>, createdAtMs: STROKE_TIME + i * 1000 }));
+const strokes = (n: number, seed = 0) =>
+  Array.from({ length: n }, (_, i) => ({ points: [[seed + i * 10, seed + i * 10], [seed + i * 10 + 5, seed + i * 10 + 9]] as Array<[number, number]>, createdAtMs: STROKE_TIME + i * 1000 }));
 
-test("end to end: the sample becomes a board page, index and status", async () => {
-  const { inbox, store, out, run } = await setup();
-  await uploadSample(inbox);
+test("end to end on the samples: files, points.bin and lineage", async () => {
+  const { out, inbox, store, run } = await setup();
+  await uploadSamples(inbox);
   const summary = await run();
-  assert.deepEqual(summary.stored, [`r204/${SAMPLE}`]);
-  assert.deepEqual(summary.rendered, [`r204/${ID}`]);
-  assert.equal(summary.boards, 1);
+  assert.equal(summary.stored.length, 10);
+  assert.deepEqual(summary.rebuilt, ["demo"]);
+  assert.equal(summary.changed, true);
 
-  const boardDir = join(out, "b", "r204", ID);
-  assert.deepEqual((await readdir(boardDir)).sort(), ["board.svg", "board.twb", "index.html", "meta.json", "thumb.svg"]);
-  assert.deepEqual((await readdir(join(out, "b", "r204"))), [ID], "no temporary folders left");
-  assert.deepEqual((await readdir(out)).sort(), ["_status.json", "assets", "b", "index.html"]);
-  assert.deepEqual((await readdir(store)), ["r204"]);
+  assert.deepEqual((await readdir(out)).sort(), ["_status.json", "data"]);
+  assert.deepEqual((await readdir(join(out, "data"))).sort(), ["_build.json", "classes.json", "demo"]);
+  assert.deepEqual((await readdir(join(out, "data", "demo"))).sort(), ["boards", "index.json"]);
+  // no temporary files anywhere, and every store file has its meta
+  for (const file of await readdir(join(out, "data", "demo", "boards"), { recursive: true })) assert.ok(!file.includes(".tmp-"), file);
+  assert.equal((await readdir(join(store, "demo"))).filter((f) => f.endsWith(".meta.json")).length, 10);
 
-  const meta = JSON.parse(await readFile(join(boardDir, "meta.json"), "utf8"));
-  assert.equal(meta.board, "r204");
-  assert.equal(meta.id, ID);
-  assert.equal(meta.savedAt, "2026-12-04T10:44:07");
-  assert.equal(meta.strokes, 1154);
-  assert.equal(meta.drawnFrom, Date.parse("2026-12-04T09:20:52.549Z"));
-  assert.equal(meta.drawnTo, Date.parse("2026-12-04T10:41:33.134Z"));
-  assert.deepEqual(meta.warnings, []);
-  assert.deepEqual(meta.versions, []);
+  const boards = await boardsOf(out);
+  assert.ok(boards.length >= 4);
+  for (const { dir, data } of boards) {
+    const bin = await readFile(join(dir, "points.bin"));
+    assert.equal(bin.length, data.strokes.reduce((n, s) => n + s.count, 0) * 8);
+    let first = 0;
+    for (const s of data.strokes) {
+      assert.equal(s.first, first);
+      first += s.count;
+    }
+    for (const lesson of data.lessons) assert.match(await readFile(join(dir, `${lesson.id}.svg`), "utf8"), /^<svg [^>]*viewBox="0 0 [\d.]+ [\d.]+">/);
+    for (const save of data.saves) {
+      const link = await stat(join(dir, save.twb));
+      assert.equal(link.ino, (await stat(join(store, "demo", save.twb))).ino, "the download is a hard link to the store copy");
+    }
+  }
 
-  const twb = await stat(join(boardDir, "board.twb"));
-  assert.equal(twb.ino, (await stat(join(store, "r204", SAMPLE))).ino, "download is a hard link to the store copy");
+  // 1a -> 1b -> 2 -> 3 is one board
+  const lineage = boards.find((b) => b.data.saves.some((s) => s.id === "3"))!;
+  assert.deepEqual(lineage.data.saves.map((s) => s.id), ["1a", "1b", "2", "3"]);
+  const vanished = lineage.data.strokes.filter((s) => s.vanish !== null);
+  assert.ok(vanished.length >= 1 && vanished.every((s) => s.approx), "a vanished stroke, with approx");
+  const pieces = lineage.data.strokes.filter((s) => s.approx && s.vanish === null);
+  assert.deepEqual(pieces.map((s) => s.count).sort(), [30, 36], "the split pieces");
+  assert.ok(lineage.data.strokes.some((s) => s.moves.length > 0), "a move");
+  assert.equal(lineage.data.shapes.length, 1);
+  assert.equal(lineage.data.shapes[0]!.type, "ShapeCylinder");
+  const lastLesson = lineage.data.lessons.at(-1)!;
+  assert.match(await readFile(join(lineage.dir, `${lastLesson.id}.svg`), "utf8"), /<path d="M[^"]*" stroke="#f69e3d" stroke-width="18"/, "the cylinder is in the SVG");
 
-  const index = await readFile(join(out, "index.html"), "utf8");
-  assert.match(index, /href="b\/r204\/2026-12-04_104407\/"/);
-  assert.match(index, /10:20–11:41/);
-  assert.match(index, /Freitag, 4\. Dezember 2026/);
+  // index and classes
+  const index = await readJson<LessonEntry[]>(join(out, "data", "demo", "index.json"));
+  assert.deepEqual([...index].sort((a, b) => b.start - a.start), index, "newest first");
+  const classes = await readJson<ClassEntry[]>(join(out, "data", "classes.json"));
+  assert.equal(classes.length, 1);
+  assert.equal(classes[0]!.id, "demo");
+  assert.equal(classes[0]!.newest!.lesson, index[0]!.id);
+  assert.equal(classes[0]!.lessons, index.length);
 
-  const page = await readFile(join(boardDir, "index.html"), "utf8");
-  assert.match(page, /<img src="board.svg"/);
-  assert.match(page, /1\.154 Striche/);
-  const css = /href="\.\.\/\.\.\/\.\.\/(assets\/style\.[0-9a-f]{8}\.css)"/.exec(page)?.[1];
-  const js = /src="\.\.\/\.\.\/\.\.\/(assets\/viewer\.[0-9a-f]{8}\.js)"/.exec(page)?.[1];
-  assert.ok(css && js, "page links hashed assets");
-  await stat(join(out, css));
-  await stat(join(out, js));
+  // status: settings and the imgundo warning (a background without drawing is not a lesson)
+  const status = await readJson<{ settings: { continueShare: number }; warnings: Array<{ class: string; message: string }>; broken: unknown[] }>(join(out, "_status.json"));
+  assert.equal(status.settings.continueShare, 0.5);
+  assert.ok(status.warnings.some((w) => w.class === "demo" && /imgundo/.test(w.message)));
+  assert.deepEqual(status.broken, []);
 
-  const status = JSON.parse(await readFile(join(out, "_status.json"), "utf8"));
-  assert.equal(status.builtAt, new Date(NOW).toISOString());
-  assert.equal(status.boards, 1);
-  assert.deepEqual(status.failed, []);
+  // the 1154-stroke sample: default name, save time from the name on the board's UTC clock
+  const big = boards.find((b) => b.data.saves[0]!.id === "TpvBoard_2026_12_04_10_44_07")!;
+  assert.equal(big.data.saves[0]!.title, null);
+  assert.equal(big.data.saves[0]!.at, Date.UTC(2026, 11, 4, 10, 44, 7));
+  assert.equal(big.data.strokes.length, 1154);
 });
 
-test("a second run renders nothing and leaves board files untouched", async () => {
-  const { inbox, out, run } = await setup();
-  await uploadSample(inbox);
+test("with the default share the sample 1a continues into 1b (an erased stroke and a split one: 2 of 3 present)", async () => {
+  const { out, inbox, run } = await setup();
+  await uploadSamples(inbox, "demo", ["1a", "1b"]);
   await run();
-  const svg = join(out, "b", "r204", ID, "board.svg");
-  const page = join(out, "b", "r204", ID, "index.html");
-  const before = [(await stat(svg)).mtimeMs, (await stat(page)).mtimeMs];
-  const summary = await run(NOW + 60_000);
-  assert.deepEqual(summary.stored, []);
-  assert.deepEqual(summary.rendered, []);
-  assert.deepEqual([(await stat(svg)).mtimeMs, (await stat(page)).mtimeMs], before);
+  const boards = await boardsOf(out);
+  assert.deepEqual(boards.map((b) => b.data.saves.map((s) => s.id)), [["1a", "1b"]]);
 });
 
-test("a board rendered by an older renderer is rendered again", async () => {
-  const { inbox, out, run } = await setup();
-  await uploadSample(inbox);
+test("a background image gives bg-0.png, referenced in board.json and the lesson SVG", async () => {
+  const { out, inbox, run } = await setup();
+  await upload(inbox, "demo", "Bild.twb", buildTwb([{ points: [[100, 100], [900, 700]], createdAtMs: STROKE_TIME }], { j: [{ b: -1, q: 3, w: { bitIndex: 12, bitSize: 8 }, v: [] }] }));
   await run();
-  const metaPath = join(out, "b", "r204", ID, "meta.json");
-  const meta = JSON.parse(await readFile(metaPath, "utf8"));
-  await writeFile(metaPath, JSON.stringify({ ...meta, renderer: 0 }));
-  assert.deepEqual((await run()).rendered, [`r204/${ID}`]);
-  assert.equal(JSON.parse(await readFile(metaPath, "utf8")).renderer, meta.renderer);
+  const [board] = await boardsOf(out);
+  assert.equal(board!.data.pages[0]!.bgImage, "bg-0.png");
+  assert.equal(board!.data.pages[0]!.bgBox!.length, 4);
+  const png = await readFile(join(board!.dir, "bg-0.png"));
+  assert.deepEqual([...png.subarray(1, 4)], [0x50, 0x4e, 0x47]);
+  assert.match(await readFile(join(board!.dir, `${board!.data.lessons[0]!.id}.svg`), "utf8"), /<image href="bg-0\.png"/);
 });
 
-test("the site is rebuilt from store alone", async () => {
-  const { inbox, store, out, run, log } = await setup();
-  await uploadSample(inbox);
-  await run();
-  await rm(out, { recursive: true });
-  await mkdir(out);
-  const summary = await buildSite({ store, out, tz: "Europe/Vienna", now: NOW, log });
-  assert.deepEqual(summary.rendered, [`r204/${ID}`]);
-  await stat(join(out, "b", "r204", ID, "index.html"));
-});
-
-test("a newer save of the same session replaces the index entry and lists the older one", async () => {
-  const { inbox, out, run } = await setup();
-  await upload(inbox, "r204/TpvBoard_2026_12_04_09_10_00.twb", buildTwb(strokes(2)));
-  await upload(inbox, "r204/TpvBoard_2026_12_04_09_30_00.twb", buildTwb(strokes(4)));
-  await run();
-  const index = await readFile(join(out, "index.html"), "utf8");
-  assert.match(index, /b\/r204\/2026-12-04_093000\//);
-  assert.doesNotMatch(index, /b\/r204\/2026-12-04_091000\//);
-  const head = await readFile(join(out, "b", "r204", "2026-12-04_093000", "index.html"), "utf8");
-  assert.match(head, /href="\.\.\/2026-12-04_091000\/"/);
-  const older = await readFile(join(out, "b", "r204", "2026-12-04_091000", "index.html"), "utf8");
-  assert.match(older, /Zur neuesten Fassung/);
-});
-
-test("pages of existing boards update when a neighbour arrives", async () => {
-  const { inbox, out, run } = await setup();
-  await upload(inbox, "r204/TpvBoard_2026_12_04_09_10_00.twb", buildTwb(strokes(2)));
-  await run();
-  const first = join(out, "b", "r204", "2026-12-04_091000", "index.html");
-  assert.match(await readFile(first, "utf8"), /<span class="disabled">Nächste →/);
-  await upload(
-    inbox,
-    "r204/TpvBoard_2026_12_05_09_10_00.twb",
-    buildTwb([{ points: [[0, 0]], createdAtMs: STROKE_TIME + 86_400_000 }]),
-  );
-  await run();
-  assert.match(await readFile(first, "utf8"), /href="\.\.\/2026-12-05_091000\/" rel="next"/);
-});
-
-test("hidden boards get no page and disappear when hidden later", async () => {
-  const { inbox, out, hidden, run } = await setup();
-  await uploadSample(inbox);
-  await run();
-  await writeFile(hidden, `# Schülernamen sichtbar\nr204/${ID}\n`);
+test("the real imgundo sample (background only) is stored but makes no board", async () => {
+  const { out, store, inbox, run } = await setup();
+  await uploadSamples(inbox, "demo", ["imgundo"]);
   const summary = await run();
-  assert.deepEqual(summary.removed, [`r204/${ID}`]);
-  assert.deepEqual(await readdir(join(out, "b")), []);
-  assert.doesNotMatch(await readFile(join(out, "index.html"), "utf8"), /r204/);
-  assert.deepEqual((await run()).rendered, [], "stays hidden without re-rendering");
+  assert.equal(summary.stored.length, 1);
+  assert.deepEqual(await readJson(join(out, "data", "demo", "index.json")), []);
+  assert.deepEqual(await readdir(join(out, "data", "demo", "boards")), []);
+  assert.equal((await readdir(join(store, "demo"))).length, 2);
 });
 
-test("a board without strokes gets a page but no index entry", async () => {
-  const { inbox, out, run } = await setup();
-  await upload(inbox, "r204/TpvBoard_2026_12_04_09_10_00.twb", buildTwb([]));
-  const summary = await run();
-  assert.equal(summary.boards, 0);
-  await stat(join(out, "b", "r204", "2026-12-04_091000", "index.html"));
-  assert.match(await readFile(join(out, "index.html"), "utf8"), /Noch keine Tafelbilder/);
-});
-
-test("a filename without the board's pattern falls back to the last stroke time", async () => {
-  const { inbox, out, log, run } = await setup();
-  await upload(inbox, "r204/kopie.twb", buildTwb(strokes(3)));
+test("hidden list: class, lesson and save", async () => {
+  const { out, inbox, hidden, run } = await setup();
+  await uploadSamples(inbox);
   await run();
-  // last stroke 08:00:02 UTC = 09:00:02 Vienna
-  await stat(join(out, "b", "r204", "2026-12-04_090002", "index.html"));
-  assert.ok(log.lines.some((l) => l.includes("kopie.twb") && l.includes("last stroke time")));
-  assert.deepEqual((await run()).rendered, [], "fallback name is not re-rendered every run");
+  const index = await readJson<LessonEntry[]>(join(out, "data", "demo", "index.json"));
+  const lesson = index.find((l) => l.title === "3")!;
+  const board = (await boardsOf(out)).find((b) => b.id === lesson.board)!;
+
+  // a lesson: out of index.json and its SVG is gone; the rest stays
+  await writeFile(hidden, `# comment\ndemo/${lesson.id}\n`);
+  await run();
+  const after = await readJson<LessonEntry[]>(join(out, "data", "demo", "index.json"));
+  assert.deepEqual(after.map((l) => l.id), index.filter((l) => l.id !== lesson.id).map((l) => l.id));
+  assert.deepEqual((await readdir(board.dir)).filter((f) => f === `${lesson.id}.svg`), []);
+  assert.ok(!(await readJson<BoardData>(join(board.dir, "board.json"))).lessons.some((l) => l.id === lesson.id));
+
+  // a save: excluded before the catalog, so the shape and its link are gone
+  await writeFile(hidden, "demo/save:3\n");
+  await run();
+  const [lineage] = (await boardsOf(out)).filter((b) => b.data.saves.some((s) => s.id === "2"));
+  assert.equal(lineage!.data.shapes.length, 0);
+  assert.ok(!(await readdir(lineage!.dir)).includes("3.twb"));
+  assert.equal((await readdir(join(out, "data", "demo", "boards"))).length > 0, true);
+
+  // a class: its data is gone and it leaves classes.json
+  await writeFile(hidden, "demo\n");
+  const summary = await run();
+  assert.deepEqual(summary.removed, ["demo"]);
+  assert.deepEqual(await readdir(join(out, "data")).then((l) => l.sort()), ["_build.json", "classes.json"]);
+  assert.deepEqual(await readJson(join(out, "data", "classes.json")), []);
+
+  // un-hiding brings it back from the store
+  await writeFile(hidden, "");
+  await run();
+  assert.equal((await readJson<ClassEntry[]>(join(out, "data", "classes.json"))).length, 1);
 });
 
-test("a broken upload is reported in _status.json and does not stop the run", async () => {
-  const { inbox, out, run } = await setup();
-  await uploadSample(inbox);
-  const broken = join(inbox, "r204", "TpvBoard_2026_12_04_08_00_00.twb");
-  await writeFile(broken, buildTwb(strokes(3)).slice(0, 20));
-  const old = new Date(NOW - 20 * 60_000);
-  await utimes(broken, old, old);
+test("an unchanged inbox: the second run writes nothing", async () => {
+  const { root, inbox, run } = await setup();
+  await uploadSamples(inbox);
+  await run();
+  const before = await snapshot(root);
+  const second = await run();
+  assert.equal(second.changed, false);
+  assert.deepEqual(second.rebuilt, []);
+  assert.deepEqual(second.stored, []);
+  assert.deepEqual(await snapshot(root), before);
+});
+
+test("only a class with a new save is rebuilt", async () => {
+  const { out, inbox, run } = await setup();
+  await upload(inbox, "4bhif", "Vektoren.twb", buildTwb(strokes(3)));
+  await upload(inbox, "3ahif", "Integrale.twb", buildTwb(strokes(3, 500)));
+  assert.deepEqual((await run()).rebuilt, ["3ahif", "4bhif"]);
+  const untouched = await snapshot(join(out, "data", "3ahif"));
+  await upload(inbox, "4bhif", "Vektoren.twb", buildTwb(strokes(5)), RECEIVED + 3_600_000);
   const summary = await run();
-  assert.equal(summary.boards, 1);
-  const status = JSON.parse(await readFile(join(out, "_status.json"), "utf8"));
-  assert.equal(status.failed.length, 1);
-  assert.equal(status.failed[0].file, "r204/TpvBoard_2026_12_04_08_00_00.twb");
+  assert.deepEqual(summary.rebuilt, ["4bhif"]);
+  assert.deepEqual(await snapshot(join(out, "data", "3ahif")), untouched);
+  assert.deepEqual((await readJson<ClassEntry[]>(join(out, "data", "classes.json"))).map((c) => c.id), ["3ahif", "4bhif"]);
+});
+
+test("a renderer bump or a changed output setting rebuilds every class; ingest-only settings do not", async () => {
+  const { out, inbox, run, log } = await setup();
+  await upload(inbox, "4bhif", "Vektoren.twb", buildTwb(strokes(3)));
+  await upload(inbox, "3ahif", "Integrale.twb", buildTwb(strokes(3, 500)));
+  await run();
+
+  // a build file from an older renderer
+  const buildPath = join(out, "data", "_build.json");
+  const build = await readJson<{ renderer: number }>(buildPath);
+  await writeFile(buildPath, JSON.stringify({ ...build, renderer: build.renderer - 1 }));
+  assert.deepEqual((await run()).rebuilt, ["3ahif", "4bhif"]);
+  assert.deepEqual((await run()).rebuilt, []);
+
+  // a setting that changes the output
+  log.lines.length = 0;
+  const changed = await run({ settings: { ...(await readJson<{ settings: Settings }>(join(out, "_status.json"))).settings, lessonGapMin: 45 } });
+  assert.deepEqual(changed.rebuilt, ["3ahif", "4bhif"]);
+  assert.equal(log.lines.filter((l) => l.startsWith("settings: ")).length, 1, "effective settings logged once");
+  assert.match(log.lines.find((l) => l.startsWith("settings: "))!, /lessonGapMin=45/);
+  assert.equal((await readJson<{ settings: { lessonGapMin: number } }>(join(out, "_status.json"))).settings.lessonGapMin, 45);
+
+  // settleSec and parseGiveupMin only steer ingest
+  const same = await run({ settings: { ...(await readJson<{ settings: Settings }>(join(out, "_status.json"))).settings, lessonGapMin: 45, settleSec: 99 } });
+  assert.deepEqual(same.rebuilt, []);
+});
+
+test("ingest follows the settle time and parse give-up from the settings", async () => {
+  const { inbox, store, run } = await setup();
+  await upload(inbox, "4bhif", "Neu.twb", buildTwb(strokes(2)), NOW - 30_000);
+  await upload(inbox, "4bhif", "Kaputt.twb", new Uint8Array([1, 2, 3]), NOW - 5 * 60_000);
+  const s = { tz: "Europe/Vienna", deviceTz: "UTC", continueShare: 0.5, lessonGapMin: 30, splitOnName: true, splitOnDate: true, chapterGapMin: 2, settleSec: 60, parseGiveupMin: 3 };
+  const first = await run({ settings: s });
+  assert.deepEqual(first.pending, ["4bhif/Neu.twb"]);
+  assert.equal(first.failed.length, 1);
+  assert.match(first.failed[0]!.file, /Kaputt/);
+  assert.deepEqual(await readdir(join(store, "4bhif")).catch(() => []), []);
+  const second = await run({ settings: { ...s, settleSec: 10 } });
+  assert.deepEqual(second.stored, ["4bhif/Neu.twb"]);
+});
+
+test("a bad twb never stops the run; a store file that stops parsing is reported", async () => {
+  const { out, store, inbox, run } = await setup();
+  await upload(inbox, "4bhif", "Gut.twb", buildTwb(strokes(3)));
+  await upload(inbox, "4bhif", "Schlecht.twb", new Uint8Array(40).fill(7), RECEIVED - 3_600_000);
+  const first = await run();
+  assert.equal(first.failed.length, 1);
+  assert.equal(first.lessons, 1);
+  // the stored copy of a good file is damaged afterwards (a parser bug in real life)
+  await writeFile(join(store, "4bhif", "Gut.twb"), new Uint8Array(40).fill(7));
+  await rm(join(inbox, "4bhif", "Gut.twb"));
+  await upload(inbox, "4bhif", "Zwei.twb", buildTwb(strokes(2, 900)), RECEIVED + 3_600_000);
+  const second = await run();
+  assert.deepEqual(second.stored, ["4bhif/Zwei.twb"]);
+  const status = await readJson<{ broken: Array<{ class: string; file: string }> }>(join(out, "_status.json"));
+  assert.deepEqual(status.broken.map((b) => b.file), ["store/4bhif/Gut.twb"]);
+  assert.equal(second.lessons, 1);
 });
 
 test("a missing or unwritable store or site stops the run", async () => {
-  const { store, out, run } = await setup();
-  await rm(store, { recursive: true });
-  await assert.rejects(run(), BuildSetupError);
-  await mkdir(store);
-  await chmod(out, 0o555);
-  try {
-    // root ignores permissions; only check where they apply
-    if (process.getuid?.() !== 0) await assert.rejects(run(), BuildSetupError);
-  } finally {
-    await chmod(out, 0o755);
+  const a = await setup();
+  await rm(a.store, { recursive: true });
+  await assert.rejects(a.run(), BuildSetupError);
+  const b = await setup();
+  await rm(b.out, { recursive: true });
+  await assert.rejects(b.run(), BuildSetupError);
+  if (process.getuid?.() !== 0) {
+    const c = await setup();
+    await chmod(c.out, 0o555);
+    await assert.rejects(c.run(), BuildSetupError);
+    await chmod(c.out, 0o755);
   }
 });
 
-test("old asset versions are removed", async () => {
-  const { out, run } = await setup();
-  await mkdir(join(out, "assets"));
-  await writeFile(join(out, "assets", "style.00000000.css"), "old");
-  await run();
-  const assets = await readdir(join(out, "assets"));
-  assert.equal(assets.length, 2);
-  assert.ok(!assets.includes("style.00000000.css"));
+test("the web app is copied when it changed and never touches data or _status.json", async () => {
+  const { root, out, inbox, run } = await setup();
+  const app = join(root, "dist");
+  await mkdir(join(app, "assets"), { recursive: true });
+  await mkdir(join(app, "data"), { recursive: true });
+  await writeFile(join(app, "index.html"), "<html>v1</html>");
+  await writeFile(join(app, "assets", "app.aaaa.js"), "a");
+  await writeFile(join(app, "data", "evil.json"), "x");
+  await writeFile(join(app, "_status.json"), "{}");
+  await upload(inbox, "4bhif", "Vektoren.twb", buildTwb(strokes(3)));
+  const first = await run({ app });
+  assert.equal(first.appChanged > 0, true);
+  assert.equal(await readFile(join(out, "index.html"), "utf8"), "<html>v1</html>");
+  assert.deepEqual(await readdir(join(out, "data", "4bhif")).then((l) => l.sort()), ["boards", "index.json"], "no file from the app's data folder");
+  assert.notEqual(await readFile(join(out, "_status.json"), "utf8"), "{}");
+
+  const before = await snapshot(out);
+  assert.equal((await run({ app })).changed, false);
+  assert.deepEqual(await snapshot(out), before);
+
+  await writeFile(join(app, "index.html"), "<html>v2</html>");
+  await rm(join(app, "assets", "app.aaaa.js"));
+  await writeFile(join(app, "assets", "app.bbbb.js"), "b");
+  assert.equal((await run({ app })).changed, true);
+  assert.equal(await readFile(join(out, "index.html"), "utf8"), "<html>v2</html>");
+  assert.deepEqual(await readdir(join(out, "assets")), ["app.bbbb.js"], "the old hashed asset is removed");
+
+  // a missing app folder is a warning; the site keeps its app
+  const gone = await run({ app: join(root, "nope") });
+  assert.equal(gone.changed, false);
+  assert.equal(await readFile(join(out, "index.html"), "utf8"), "<html>v2</html>");
 });
 
-test("leftover temporary folders from a killed run are cleaned up", async () => {
-  const { inbox, out, run } = await setup();
-  await uploadSample(inbox);
-  await mkdir(join(out, "b", "r204", `.tmp-${ID}-deadbeef`), { recursive: true });
-  await run();
-  assert.deepEqual(await readdir(join(out, "b", "r204")), [ID]);
+// --- the command line ---
+
+const CLI = new URL("../scripts/build-site.ts", import.meta.url).pathname;
+const cli = (args: string[], env: Record<string, string> = {}) =>
+  spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env } });
+
+test("cli: an invalid BOARD_* value exits non-zero before anything is written, naming the variable", async () => {
+  const { inbox, store, out } = await setup();
+  await upload(inbox, "4bhif", "Vektoren.twb", buildTwb(strokes(3)));
+  const r = cli(["--inbox", inbox, "--store", store, "--out", out], { BOARD_LESSON_GAP_MIN: "abc" });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /BOARD_LESSON_GAP_MIN/);
+  assert.match(r.stderr, /abc/);
+  assert.deepEqual(await readdir(store), []);
+  assert.deepEqual(await readdir(out), []);
+  // an invalid flag value names the same variable
+  const f = cli(["--inbox", inbox, "--store", store, "--out", out, "--split-on-name", "maybe"]);
+  assert.notEqual(f.status, 0);
+  assert.match(f.stderr, /BOARD_SPLIT_ON_NAME/);
+  assert.deepEqual(await readdir(out), []);
 });
 
-test("boards from several board names share the index", async () => {
-  const { inbox, out, run } = await setup();
-  await uploadSample(inbox, "r204");
-  await mkdir(join(inbox, "r105"));
-  await copyFile(SAMPLE_PATH, join(inbox, "r105", SAMPLE));
-  const t = new Date(NOW - 60_000);
-  await utimes(join(inbox, "r105", SAMPLE), t, t);
-  const summary = await run();
-  assert.equal(summary.boards, 2);
-  const index = await readFile(join(out, "index.html"), "utf8");
-  assert.match(index, /b\/r105\//);
-  assert.match(index, /b\/r204\//);
+test("cli: environment and flags set the settings; flags win; a missing store exits 1", async () => {
+  const { inbox, store, out, root } = await setup();
+  await upload(inbox, "4bhif", "Vektoren.twb", buildTwb(strokes(3)));
+  const r = cli(["--inbox", inbox, "--store", store, "--out", out, "--tz", "UTC", "--chapter-gap-min", "5", "--settle-sec", "1"], { BOARD_TZ: "America/New_York", BOARD_LESSON_GAP_MIN: "20" });
+  assert.equal(r.status, 0, r.stderr);
+  const status = await readJson<{ settings: { tz: string; lessonGapMin: number; chapterGapMin: number; settleSec: number } }>(join(out, "_status.json"));
+  assert.deepEqual([status.settings.tz, status.settings.lessonGapMin, status.settings.chapterGapMin, status.settings.settleSec], ["UTC", 20, 5, 1]);
+  const again = cli(["--inbox", inbox, "--store", store, "--out", out, "--tz", "UTC"], { BOARD_LESSON_GAP_MIN: "20", BOARD_CHAPTER_GAP_MIN: "5", BOARD_SETTLE_SEC: "1" });
+  assert.equal(again.status, 0);
+  assert.equal(again.stdout.trim(), "", "quiet when nothing changed");
+  const missing = cli(["--store", join(root, "nope"), "--out", out]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /store folder/);
+  assert.equal(cli(["--out", out]).status, 2);
 });

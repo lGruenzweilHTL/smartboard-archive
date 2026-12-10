@@ -1,4 +1,5 @@
 # Container Caddy: plain HTTP, reachable only from the central Caddy (Proxmox firewall).
+# Serves /srv/boards/site: the web app (single-page app) and the data files the build writes to /data.
 {
 	auto_https off
 	admin off
@@ -7,12 +8,27 @@
 :8081 {
 	root * /srv/boards/site
 	encode zstd gzip
-	file_server
-	# Originals never change and assets carry a content hash in their name.
-	# HTML and SVG can change when the renderer improves; they revalidate via ETag.
-	# The matchers exclude each other, so directive order cannot matter.
-	@immutable path *.twb /assets/*
+
+	# The central Caddy answers /whoami (login name); there is no login here.
+	handle /whoami {
+		respond 404
+	}
+
+	# The app's assets carry a content hash in their name. Everything else revalidates via ETag.
+	# The two matchers exclude each other, so directive order cannot matter.
+	@immutable path /assets/*
 	header @immutable Cache-Control "public, max-age=31536000, immutable"
-	@revalidate not path *.twb /assets/*
+	@revalidate not path /assets/*
 	header @revalidate Cache-Control "no-cache"
+
+	# Data files: real files or 404, never the app. No directory listing (file_server without `browse`).
+	handle /data/* {
+		file_server
+	}
+
+	# Everything else: the file if there is one, else the app (client-side routes like /c/4bhif/).
+	handle {
+		try_files {path} /index.html
+		file_server
+	}
 }
