@@ -54,10 +54,10 @@ test("keeps the deleted flag", () => {
 });
 
 test("warns about sections it cannot render yet", () => {
-  const bytes = buildTwb([{ points: [[0, 0]] }], { i: [{ any: 1 }, { any: 2 }], s: [{}] });
+  const bytes = buildTwb([{ points: [[0, 0]] }], { i: [{ any: 1 }, { any: 2 }], p: [{}] });
   assert.deepEqual(parseTwb(bytes).warnings, [
     "2 unsupported item(s) in section 'i'",
-    "1 unsupported item(s) in section 's'",
+    "1 unsupported item(s) in section 'p'",
   ]);
 });
 
@@ -76,19 +76,103 @@ test("rejects a stroke that points outside the point blob", () => {
   assert.throws(() => parseTwb(bytes), /r\[0\] points .* is outside/);
 });
 
-test("uses the last transform when a stroke has several", () => {
-  const bytes = buildTwb([
-    {
-      points: [[0, 0]],
-      transforms: [
-        { d: false, m: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
-        { d: false, m: [1, 0, 7, 0, 1, 9, 0, 0, 1] },
-      ],
-    },
-  ]);
-  const doc = parseTwb(bytes);
-  assert.deepEqual(doc.strokes[0]!.points, [[7, 9]]);
-  assert.deepEqual(doc.warnings, ["r[0] has 2 transform entries; using the last one"]);
+const MOVED = [
+  { d: false, m: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  { d: false, m: [1, 0, 7, 0, 1, 9, 0, 0, 1] },
+];
+
+test("uses the transform the object list names, without a warning for a history", () => {
+  const doc = parseTwb(buildTwb([{ points: [[0, 0]], transforms: MOVED, current: 0 }]));
+  assert.deepEqual(doc.strokes[0]!.points, [[0, 0]]);
+  assert.deepEqual(doc.strokes[0]!.matrix, MOVED[0]!.m);
+  assert.deepEqual(doc.strokes[0]!.history, [MOVED[0]!.m, MOVED[1]!.m]);
+  assert.deepEqual(doc.warnings, []);
+  const last = parseTwb(buildTwb([{ points: [[0, 0]], transforms: MOVED }]));
+  assert.deepEqual(last.strokes[0]!.points, [[7, 9]]);
+});
+
+test("falls back to the last transform with a warning when the object list has no entry or a bad index", () => {
+  const missing = parseTwb(buildTwb([{ points: [[0, 0]], transforms: MOVED, current: -1 }]));
+  assert.deepEqual(missing.strokes[0]!.points, [[7, 9]]);
+  assert.equal(missing.warnings.length, 1);
+  assert.match(missing.warnings[0]!, /r\[0\] is not in its page's object list/);
+  const range = parseTwb(buildTwb([{ points: [[0, 0]], transforms: MOVED, current: 5 }]));
+  assert.deepEqual(range.strokes[0]!.points, [[7, 9]]);
+  assert.match(range.warnings[0]!, /r\[0\] current transform 5 is out of range/);
+});
+
+test("keeps local points with the negative wrap, the matrix, the history and the index", () => {
+  const doc = parseTwb(
+    buildTwb([
+      { points: [[1, 2]] },
+      { points: [[65535, 100], [3, 4]], matrix: [2, 0, 1, 0, 2, 1, 0, 0, 1] },
+    ]),
+  );
+  const s = doc.strokes[1]!;
+  assert.deepEqual([...s.local], [-1, 100, 3, 4]);
+  assert.deepEqual(s.matrix, [2, 0, 1, 0, 2, 1, 0, 0, 1]);
+  assert.equal(s.history.length, 1);
+  assert.deepEqual([doc.strokes[0]!.index, s.index], [0, 1]);
+});
+
+test("applies a rotation in the current matrix", () => {
+  const doc = parseTwb(buildTwb([{ points: [[100, 0]], matrix: [0, -1, 0, 1, 0, 0, 0, 0, 1] }]));
+  assert.deepEqual(doc.strokes[0]!.points, [[0, 10]]);
+});
+
+const CYLINDER = {
+  t: "ShapeCylinder",
+  d: [56, 200, 300, 100, 100],
+  c: -614851,
+  k: 18,
+  i: 0,
+  level: "1152923301492904881",
+  s: [{ d: false, m: [1, 0, 10, 0, 1, 0, 0, 0, 1] }],
+};
+
+test("reads a shape without an unsupported-item warning", () => {
+  const doc = parseTwb(buildTwb([], { s: [CYLINDER], j: [{ b: -1, v: [{ k: false, a: [{ v: 0, i: 3 }] }] }] }));
+  assert.equal(doc.shapes.length, 1);
+  const shape = doc.shapes[0]!;
+  assert.equal(shape.type, "ShapeCylinder");
+  assert.deepEqual(shape.params, [56, 200, 300, 100, 100]);
+  assert.equal(shape.width, 18);
+  assert.equal(shape.index, 0);
+  assert.equal(shape.createdAt.getTime(), Number(1152923301492904881n & ((1n << 60n) - 1n)));
+  // sides x 100..200 (+10), top ellipse y 100 +- 12.5, bottom front half down to 312.5
+  const pts = shape.outline.flat();
+  assert.equal(Math.min(...pts.map((p) => p[0])), 110);
+  assert.equal(Math.max(...pts.map((p) => p[0])), 210);
+  assert.equal(Math.min(...pts.map((p) => p[1])), 87.5);
+  assert.equal(Math.max(...pts.map((p) => p[1])), 312.5);
+  assert.deepEqual(doc.warnings, []);
+});
+
+test("an unknown shape type is a rectangle through the two corners, with a warning", () => {
+  const doc = parseTwb(
+    buildTwb([], { s: [{ ...CYLINDER, t: "ShapeStar" }], j: [{ b: -1, v: [{ k: false, a: [{ v: 0, i: 3 }] }] }] }),
+  );
+  assert.deepEqual(doc.warnings, ["unknown shape type 'ShapeStar'"]);
+  assert.deepEqual(doc.shapes[0]!.outline, [[[110, 100], [210, 100], [210, 300], [110, 300], [110, 100]]]);
+});
+
+test("rejects a malformed shape with its path", () => {
+  assert.throws(() => parseTwb(buildTwb([], { s: [{ ...CYLINDER, d: [1, 2] }] })), /s\[0\]\.d has 2 values/);
+  assert.throws(() => parseTwb(buildTwb([], { s: [{ ...CYLINDER, k: "x" }] })), /s\[0\]\.k is not a number/);
+  assert.throws(() => parseTwb(buildTwb([], { s: [{ ...CYLINDER, i: 4 }] })), /s\[0\]\.i is 4/);
+});
+
+test("reads a background image, and warns about one outside the file", () => {
+  const ok = parseTwb(
+    buildTwb([{ points: [[0, 0]] }], { j: [{ b: -1, q: 3, w: { bitIndex: 12, bitSize: 8 }, v: [] }] }),
+  );
+  assert.deepEqual([...ok.pages[0]!.backgroundImage!.subarray(1, 4)], [0x50, 0x4e, 0x47]);
+  const bad = parseTwb(
+    buildTwb([{ points: [[0, 0]] }], { j: [{ b: -1, q: 3, w: { bitIndex: 12, bitSize: 99999 }, v: [] }] }),
+  );
+  assert.equal(bad.pages[0]!.backgroundImage, null);
+  assert.match(bad.warnings[0]!, /j\[0\]\.w background image .* is outside the file/);
+  assert.equal(parseTwb(buildTwb([])).pages[0]!.backgroundImage, null);
 });
 
 const TWO_PAGES = {

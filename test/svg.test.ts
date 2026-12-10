@@ -79,3 +79,47 @@ test("multi-page sample draws page 2 below page 1, not on top of it", () => {
   const width = Number(/viewBox="\S+ \S+ (\S+)/.exec(svg)?.[1]);
   assert.ok(width < 3840 + 80, `width ${width}`);
 });
+
+const CYLINDER = {
+  t: "ShapeCylinder",
+  d: [56, 200, 300, 100, 100],
+  c: -614851,
+  k: 18,
+  i: 0,
+  level: "1152923301492904881",
+  s: [{ d: false, m: [1, 0, 0, 0, 1, 0, 0, 0, 1] }],
+};
+const CYLINDER_LIST = { j: [{ b: -11309703, v: [{ k: false, a: [{ v: 0, i: 3 }] }] }] };
+
+test("draws a shape as an unfilled polyline in its colour, in creation order with strokes", () => {
+  const time = Number(1152923301492904881n & ((1n << 60n) - 1n));
+  const svg = svgOf([{ points: [[0, 0]], createdAtMs: time - 5 }, { points: [[0, 0]], createdAtMs: time + 5 }], {
+    s: [CYLINDER],
+    ...CYLINDER_LIST,
+  });
+  const order = [...svg.matchAll(/<path [^>]*data-t="(\d+)"/g)].map((m) => Number(m[1]));
+  assert.deepEqual(order, [time - 5, time, time + 5]);
+  assert.match(svg, /<path d="M[^"]*" stroke="#f6[0-9a-f]{4}" stroke-width="18" data-t="\d+" data-shape="ShapeCylinder"\/>/);
+});
+
+test("a page with only a shape is shown and the viewBox covers the shape", () => {
+  const svg = svgOf([], { s: [CYLINDER], ...CYLINDER_LIST });
+  assert.match(svg, /^<svg [^>]*viewBox="60 47.5 /);
+  assert.match(svg, /<path /);
+});
+
+test("places a background image over the page's visible screen area when asked", () => {
+  const doc = parseTwb(buildTwb([{ points: [[100, 100]] }], { m: [[2, 0, -10, 0, 2, -20, 0, 0, 1]] }));
+  const svg = toSvg(doc, { backgroundImageHref: (page) => (page === 0 ? "bg-0.png" : undefined) });
+  // Screen 0..3840 x 0..2160 maps back through the inverse of scale 2, shift (-10,-20).
+  assert.match(svg, /<image href="bg-0.png" x="[-\d.]+" y="[-\d.]+" width="1920" height="1080" preserveAspectRatio="none"\/>/);
+  assert.ok(svg.indexOf("<image") < svg.indexOf("<path"));
+  assert.ok(svg.indexOf("<rect") < svg.indexOf("<image"));
+  assert.doesNotMatch(toSvg(doc), /<image/);
+});
+
+test("a page that only has a background image is drawn when an image href is given", () => {
+  const doc = parseTwb(buildTwb([]));
+  assert.match(toSvg(doc, { backgroundImageHref: () => "x.png" }), /<image /);
+  assert.match(toSvg(doc), /viewBox="0 0 1 1"/);
+});

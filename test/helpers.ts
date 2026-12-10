@@ -25,6 +25,8 @@ export interface SyntheticStroke {
   page?: number;
   /** Overrides `matrix`/`deleted` with the raw `s` list, to test several transform entries. */
   transforms?: Array<{ d: boolean; m: number[] }>;
+  /** Current transform index written to the page's object list; defaults to the last entry. Use -1 to leave the stroke out of the list. */
+  current?: number;
   /** Overrides the byte length written to the index, to test corrupt references. */
   declaredLength?: number;
 }
@@ -58,7 +60,7 @@ export function buildTwb(
     return record;
   });
 
-  const index = {
+  const index: Record<string, unknown> = {
     m: [[1, 0, 0, 0, 1, 0, 0, 0, 1]],
     j: [{ b: -11309703, g: true, q: 2, v: [], c: 0 }],
     i: [],
@@ -68,6 +70,19 @@ export function buildTwb(
     t: [{ n: 12, e: thumbnail.length }],
     ...extra,
   };
+  // Object list per page, unless the caller supplied one: entry `i = 4 * index + 2` names the current transform.
+  const pageList = index.j as Array<Record<string, unknown>>;
+  pageList.forEach((settings, page) => {
+    if (settings.v !== undefined && !(Array.isArray(settings.v) && settings.v.length === 0)) return;
+    const a: Array<{ v: number; i: number }> = [];
+    strokes.forEach((s, n) => {
+      if ((s.page ?? 0) !== page || s.current === -1) return;
+      const count = s.transforms?.length ?? 1;
+      a.push({ v: s.current ?? count - 1, i: 4 * n + 2 });
+    });
+    settings.v = [{ k: false, a }];
+  });
+
   // `level` exceeds 2^53, so it is written as a bare integer, like the board does.
   const json = JSON.stringify(index).replace(/"level":"(\d+)"/g, '"level":$1');
   const jsonBytes = new TextEncoder().encode(json);
