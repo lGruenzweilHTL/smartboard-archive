@@ -3,6 +3,21 @@
 Design and reasons: `docs/archive-spec.md`. Container creation itself is managed from the `proxmox` project.
 Run as root in the container.
 
+## Quick: one command each
+
+```sh
+# Install (fresh Debian 13 container; asks for the first class and three passwords). Safe to repeat.
+curl -fsSL https://raw.githubusercontent.com/lGruenzweilHTL/smartboard-archive/main/deploy/install.sh | bash
+
+# Update (pull, rebuild the web app if it changed, install changed units and Caddyfile, run the build)
+curl -fsSL https://raw.githubusercontent.com/lGruenzweilHTL/smartboard-archive/main/deploy/update.sh | bash
+```
+
+`install.sh` and `update.sh` do what the sections below describe; read them before piping them into a root shell.
+Accounts, settings and data are never overwritten. The central Caddy, the Proxmox firewall and the board's FolderSync stay manual (the install prints a reminder).
+
+## By hand
+
 ```sh
 # Packages: Node 24 LTS+ (e.g. from NodeSource), rclone, caddy, apache2-utils (for htpasswd), git
 # Node 22 is enough for building the web app (it only needs Node for Vite).
