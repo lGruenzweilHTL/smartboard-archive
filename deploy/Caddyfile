@@ -1,5 +1,6 @@
-# Container Caddy: plain HTTP, reachable only from the central Caddy (Proxmox firewall).
+# Container Caddy: plain HTTP, reachable only from the central Caddy (Proxmox firewall), which only adds TLS.
 # Serves /srv/boards/site: the web app (single-page app) and the data files the build writes to /data.
+# Login is here: accounts in /etc/board-archive/site-users.caddy (not in git), see deploy/README.md.
 {
 	auto_https off
 	admin off
@@ -9,25 +10,42 @@
 	root * /srv/boards/site
 	encode zstd gzip
 
-	# The central Caddy answers /whoami (login name); there is no login here.
-	handle /whoami {
-		respond 404
-	}
-
 	# The app's assets carry a content hash in their name. Everything else revalidates via ETag.
-	# The two matchers exclude each other, so directive order cannot matter.
 	@immutable path /assets/*
 	header @immutable Cache-Control "public, max-age=31536000, immutable"
 	@revalidate not path /assets/*
 	header @revalidate Cache-Control "no-cache"
 
-	# Data files: real files or 404, never the app. No directory listing (file_server without `browse`).
-	handle /data/* {
-		file_server
-	}
+	# `route` keeps the order as written: login, who-am-I, access check, files.
+	route {
+		# The site can show student names: every request needs a login.
+		# One line per account: `<name> <bcrypt hash>`. `lehrer` sees every class; any other name is a class
+		# account (its name is the class folder, e.g. 4bhif) and sees only its own class.
+		basic_auth {
+			import /etc/board-archive/site-users.caddy
+		}
 
-	# Everything else: the file if there is one, else the app (client-side routes like /c/4bhif/).
-	handle {
+		# The app asks who is logged in to pick its start page.
+		respond /whoami "{http.auth.user.id}" 200
+
+		# No path tricks around the class check below (Caddy does not clean the path before matching).
+		@odd `{path}.contains('..') || {path}.contains('//') || {path}.contains('\\')`
+		respond @odd 400
+
+		# A class account sees the app, its own pages and data, nothing else:
+		# not other classes, not the class list (/data/classes.json), not the build files (/_status.json, /data/_build.json).
+		@foreign `{http.auth.user.id} != 'lehrer' && (
+			{path}.startsWith('/_') ||
+			({path}.startsWith('/data/') && !{path}.startsWith('/data/' + {http.auth.user.id} + '/')) ||
+			({path}.startsWith('/c/') && !{path}.startsWith('/c/' + {http.auth.user.id} + '/') && {path} != '/c/' + {http.auth.user.id})
+		)`
+		respond @foreign 403
+
+		# Data files: real files or 404, never the app. No directory listing (file_server without `browse`).
+		@data path /data/*
+		file_server @data
+
+		# Everything else: the file if there is one, else the app (client-side routes like /c/4bhif/).
 		try_files {path} /index.html
 		file_server
 	}

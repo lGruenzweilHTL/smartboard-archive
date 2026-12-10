@@ -1,34 +1,13 @@
-# Example for the central Caddy (CT 912). Replace <domain> and the hashes.
-# The site can show student names: never serve it without a login.
-# Access is decided by path: /c/<class>/ (app pages) and /data/<class>/ (data files).
+# Example for the central Caddy (CT 912). Replace <domain>.
+# TLS and proxying only: the site login is in the container's Caddyfile (deploy/Caddyfile),
+# the upload login in the container's rclone (htpasswd). Nothing here changes when classes or accounts change.
+# The hop to the container is plain HTTP (passwords included): allow ports 8080 and 8081 only from this host (Proxmox firewall).
 
 boards.<domain> {
-	basic_auth {
-		# caddy hash-password
-		lehrer <bcrypt hash>
-		4bhif  <bcrypt hash>
-	}
-
-	# The app asks who is logged in to pick its start page (class account: its class; teacher: the picker).
-	respond /whoami "{http.auth.user.id}"
-
-	# One block per class: only the teacher account and the class's own account may see it.
-	# UNVERIFIED: the `vars` matcher on {http.auth.user.id} has not been tried on the real Caddy yet.
-	# Check it when deploying: a wrong login must get 403, the right one 200. If it does not work,
-	# use `expression {http.auth.user.id} not in ['lehrer', '4bhif']` instead.
-	@not4bhif {
-		path /c/4bhif/* /data/4bhif/*
-		not vars {http.auth.user.id} lehrer 4bhif
-	}
-	respond @not4bhif 403
-
-	# Adding a class: a folder name on the board (its upload account in the container), one basic_auth line, one block like the one above.
-
 	reverse_proxy 10.0.0.27:8081
 }
 
 boards-dav.<domain> {
-	# rclone checks each class's own password (htpasswd in the container).
 	request_body {
 		max_size 100MB
 	}

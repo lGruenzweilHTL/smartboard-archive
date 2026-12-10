@@ -37,4 +37,4 @@ Still waiting on samples: eraser, images/text (sections `i`, `p`, `s`: warned, n
 
 ## Deployment
 
-Target: unprivileged Debian 13 LXC CT 404 `board-archive` on pve3, 10.0.0.27. WebDAV on :8080, site on :8081, both only reachable from the central Caddy (CT 912, 10.0.0.15). Container setup is managed from the `proxmox` project.
+Target: unprivileged Debian 13 LXC CT 404 `board-archive` on pve3, 10.0.0.27. WebDAV on :8080, site on :8081, both only reachable from the central Caddy (CT 912, 10.0.0.15), which only adds TLS; the site login is in `deploy/Caddyfile`. Container setup is managed from the `proxmox` project.

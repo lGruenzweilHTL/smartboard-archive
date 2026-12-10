@@ -17,7 +17,7 @@ Users in the first year: a few teachers and the class 4BHIF. Scope follows from 
   The default name is `TpvBoard_<YYYY_MM_DD_HH_mm_ss>`; the teacher can type another name, which the app keeps as typed (no timestamp appended) **[A1]**.
 - **How teachers use it:** many never clear the board. They add a new page for their lesson and save into the same file, so one file grows over many lessons.
 - **Transport:** FolderSync uploads new `.twb` files over WebDAV. One board per class: the remote folder is the class name (`4bhif`).
-- **Hosting:** Proxmox LXC CT 404 `board-archive` (10.0.0.27). The central Caddy (CT 912) terminates TLS and handles login.
+- **Hosting:** Proxmox LXC CT 404 `board-archive` (10.0.0.27). The central Caddy (CT 912) terminates TLS; the container Caddy handles login.
 - **Reuse:** `src/twb/` (parser and SVG renderer). Its API only grows (new fields); existing fields and functions keep their meaning.
 
 ## Design decisions
@@ -26,7 +26,7 @@ Users in the first year: a few teachers and the class 4BHIF. Scope follows from 
 2. **Three folders, three roles** (unchanged from v1): `inbox` (written by the board, untrusted), `store` (write-once archive of record), `site` (generated, rebuildable from `store` at any time).
 3. **Builder: dependency-free Node script.** Node 24 LTS+ runs TypeScript directly. Tests use `node:test`.
 4. **Frontend: Svelte + Vite**, built once per deploy into static files. Frontend packages are build-time only. Versions are pinned when the frontend is started.
-5. **Login: Basic Auth on the central Caddy**, one teacher account and one account per class. Access is decided by path (`/c/<class>/`, `/data/<class>/`), so Keycloak can replace it later with a Caddy-only change.
+5. **Login: Basic Auth on the container Caddy**, one teacher account (`lehrer`) and one account per class. Access is decided by path (`/c/<class>/`, `/data/<class>/`). The login lives in the repo's Caddyfile, so a deploy changes it without touching the central Caddy; Keycloak can replace it later with a Caddy-only change.
 6. **Two hostnames** (unchanged): `boards.<domain>` for the site, `boards-dav.<domain>` for uploads.
 7. **Poll every minute** with a systemd timer (unchanged).
 
@@ -120,31 +120,22 @@ A command-line flag of the same meaning overrides the environment (for tests and
 ```
 board (FolderSync) --HTTPS WebDAV--> central Caddy (boards-dav.<domain>) --> CT 404 :8080 rclone serve webdav --> /srv/boards/inbox/<class>/
                                      systemd timer, every minute --> build-site: inbox -> store -> site
-browser --HTTPS--> central Caddy (boards.<domain>, basic_auth) --> CT 404 :8081 Caddy file_server --> /srv/boards/site
+browser --HTTPS--> central Caddy (boards.<domain>) --> CT 404 :8081 Caddy (basic_auth, file_server) --> /srv/boards/site
 ```
 
 ## Login
 
-Central Caddy, sketch (the `vars` matcher on `{http.auth.user.id}` is to be verified when deploying):
+The container Caddy (`deploy/Caddyfile`) asks for a login on every request; the central Caddy only adds TLS and proxies.
+Port 8081 is reachable only from the central Caddy (Proxmox firewall), so the login cannot be bypassed.
 
-```caddy
-boards.<domain> {
-    basic_auth {
-        lehrer <hash>
-        4bhif  <hash>
-    }
-    @not4bhif {
-        path /c/4bhif/* /data/4bhif/*
-        not vars {http.auth.user.id} lehrer 4bhif
-    }
-    respond @not4bhif 403
-    # one such block per class
-    reverse_proxy 10.0.0.27:8081
-}
-```
+- **Accounts:** `/etc/board-archive/site-users.caddy` on the container, one line `<name> <bcrypt hash>` per account, imported into `basic_auth`. Not in git.
+- **Teacher:** the account `lehrer` sees every class, the class list and the build status. No class folder may be called `lehrer`.
+- **Class accounts:** any other name is a class (its folder name, e.g. `4bhif`) and sees the app, `/c/<name>/…` and `/data/<name>/…`, nothing else (403): no other class, no class list, no `_status.json`.
+- **Path tricks** (`..`, `//`, backslashes) get 400 before the check, because Caddy matches the path uncleaned.
+- `/whoami` answers the login name. The app uses it only to pick the start page: a class account, whose request for the class list is refused, goes straight to its class; the teacher gets the class picker. Access is always decided by Caddy.
+- **Adding a class:** a folder name on the board, its WebDAV account, one line in `site-users.caddy`, `systemctl restart caddy`. The Caddyfile does not change.
 
-Adding a class: a folder name on the board, one `basic_auth` line, one block. Passwords are given to the class and the teachers by hand.
-The central Caddy answers `/whoami` with the login name (`respond /whoami "{http.auth.user.id}"`). The app uses it only to pick the start page: a class account goes straight to its class, the teacher account gets the class picker. Access is always decided by Caddy.
+Checked against Caddy 2.11.2 in Docker: no login 401; teacher 200 everywhere; a class account 200 on its own pages and data, 403 on other classes, the class list and the status files; `..`, `%2e%2e`, `//` and `%2f` paths 400.
 
 ## Build pipeline: `build-site`
 
@@ -240,7 +231,7 @@ src/model/             pure TypeScript shared by builder and app (no Node or DOM
 src/archive/           ingest, catalog, data writers
 scripts/build-site.ts  CLI entry point
 web/                   Svelte + Vite app (own package.json, build-time dependencies only)
-deploy/                systemd units, container Caddyfile, central Caddy example
+deploy/                systemd units, container Caddyfile (incl. login), central Caddy example (TLS + proxy only)
 ```
 
 ## Testing

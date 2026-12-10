@@ -27,9 +27,17 @@ install -d -m 0750 -g boards /etc/board-archive
 install -m 0640 -g boards /opt/board-archive/deploy/build.env.example /etc/board-archive/build.env
 #   edit /etc/board-archive/build.env, uncomment what should differ from the default
 
-# One WebDAV user per class (the user name is the folder name: lowercase letters, digits, dashes)
+# One WebDAV user per class (the user name is the folder name: lowercase letters, digits, dashes; not "lehrer")
 htpasswd -B -c /etc/board-archive/htpasswd 4bhif   # -c only for the first class
 chgrp boards /etc/board-archive/htpasswd && chmod 0640 /etc/board-archive/htpasswd
+
+# Site logins: `lehrer` sees every class, any other name is a class account and sees only that class.
+# Different passwords from the WebDAV ones (those stay on the board). The caddy service user must read it;
+# if the file is missing, Caddy does not start (the site stays closed rather than open).
+install -m 0640 -g caddy /dev/null /etc/board-archive/site-users.caddy
+chmod o+x /etc/board-archive   # let caddy reach the file (the folder is 0750 group boards)
+echo "lehrer $(caddy hash-password)" >> /etc/board-archive/site-users.caddy   # asks for the password
+echo "4bhif  $(caddy hash-password)" >> /etc/board-archive/site-users.caddy
 
 # Services
 cp /opt/board-archive/deploy/*.service /opt/board-archive/deploy/*.timer /etc/systemd/system/
@@ -39,7 +47,8 @@ systemctl enable --now rclone-webdav.service board-archive-build.timer
 systemctl restart caddy   # not reload: the Caddyfile sets `admin off`, which `caddy reload` needs
 ```
 
-Then add the two sites from `central-Caddyfile.example` to the central Caddy (one account and one block per class; check the `vars` matcher, it is unverified), and allow ports 8080 and 8081 only from 10.0.0.15 in the Proxmox firewall.
+Then add the two sites from `central-Caddyfile.example` to the central Caddy (TLS and proxy only, no login there), and allow ports 8080 and 8081 only from 10.0.0.15 in the Proxmox firewall.
+This is the last change on the central Caddy: accounts and classes are managed in the container.
 
 ## Upgrade
 
@@ -53,6 +62,12 @@ cp /opt/board-archive/deploy/Caddyfile /etc/caddy/Caddyfile && systemctl restart
 The next timer run copies the new web app into the site (only changed files; old hashed assets are removed) and, if the release changed the generated data (`RENDERER_VERSION` in `src/archive/version.ts`), rebuilds every class. Nothing else to do.
 New settings in `deploy/build.env.example` are optional; compare it with `/etc/board-archive/build.env`.
 
+## Accounts
+
+- **Add a class:** its WebDAV user (`htpasswd -B /etc/board-archive/htpasswd <class>`), its site login (`echo "<class> $(caddy hash-password)" >> /etc/board-archive/site-users.caddy`), then `systemctl restart caddy`. The board's FolderSync uploads into the folder of the WebDAV user.
+- **Change a password:** replace the account's line in `site-users.caddy`, `systemctl restart caddy`.
+- **Moving the login from the central Caddy** (upgrade from v1): deploy the new container Caddyfile and create `site-users.caddy` first, then remove `basic_auth` from `boards.<domain>` on the central Caddy. Until then visitors are asked twice.
+
 ## Settings
 
 `/etc/board-archive/build.env` is loaded by the build service on every run (`EnvironmentFile=`). Lesson grouping, the time zone and chapter gaps are in there; see the file for each variable.
@@ -65,10 +80,13 @@ Changing a value rebuilds every class on the next run (except `BOARD_SETTLE_SEC`
 ```sh
 systemctl list-timers board-archive-build.timer
 journalctl -u board-archive-build -n 50 --no-pager   # quiet unless something changed
-curl -s http://127.0.0.1:8081/_status.json           # effective settings, warnings, broken files
-curl -s http://127.0.0.1:8081/data/classes.json
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/c/4bhif/   # 200: the app (fallback)
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/data/nope  # 404, not the app
+T=lehrer:<password>; C=4bhif:<password>
+curl -s -u $T http://127.0.0.1:8081/_status.json           # effective settings, warnings, broken files
+curl -s -u $T http://127.0.0.1:8081/data/classes.json
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/                      # 401: login required
+curl -s -o /dev/null -w '%{http_code}\n' -u $C http://127.0.0.1:8081/c/4bhif/        # 200: the app (fallback)
+curl -s -o /dev/null -w '%{http_code}\n' -u $C http://127.0.0.1:8081/data/classes.json # 403: class accounts see only their class
+curl -s -o /dev/null -w '%{http_code}\n' -u $T http://127.0.0.1:8081/data/nope        # 404, not the app
 ```
 
 ## Operations
